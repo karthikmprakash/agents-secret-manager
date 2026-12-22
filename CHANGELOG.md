@@ -40,6 +40,8 @@ Project approval, host-bound requests, and fixes from a security review.
   masked, and `sm doctor` missed copies of such values.
 - **Security:** a plaintext override of an aliased secret was not masked.
 - **Security:** `sm inject` left its plaintext file behind when the terminal closed.
+- **Security:** builds use Go 1.27.5, which fixes six standard library
+  vulnerabilities in code sm uses.
 - One missing secret no longer blocks commands that do not ask for it.
 - A half-written audit line no longer blocks every command for good.
 - `sm ui` opens the browser on Linux.

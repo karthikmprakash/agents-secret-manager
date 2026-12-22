@@ -1,6 +1,6 @@
 module github.com/karthikmprakash/agents-secret-manager
 
-go 1.27.2
+go 1.27.5
 
 require (
 	filippo.io/age v1.3.2
