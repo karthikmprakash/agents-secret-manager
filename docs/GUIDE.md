@@ -58,7 +58,10 @@ sm add NAME [flags]         store and declare a secret
 sm import [flags]           migrate plaintext values, leave sm:// refs
 sm env [--verbose]          declared entries, groups and presence
 sm env --show-config        print plain config values
-sm get NAME                 print one value locally (audited)
+sm get NAME                 show one value in a terminal (audited)
+sm rename OLD NEW           rename; the stored value is unchanged
+sm rm NAME                  delete an entry and its stored value
+sm hosts NAME [HOST...]     hosts secret_request may send it to
 sm exec [flags] -- CMD      run with selected secrets injected
 
 sm setup [--agent NAME]     wire detected harnesses
@@ -66,9 +69,10 @@ sm setup --remove --agent NAME   unwire one harness (or --all)
 sm config [--agent NAME]    print manual MCP snippets
 
 sm init                     project manifest in the current directory
+sm trust                    review and approve this project's files
 sm group NAME --service S   assign one secret to a group
 sm service NAME --rename N  rename or ungroup a whole group
-sm log [--limit N] [verify] audit trail and hash chain
+sm log [verify|repair]      audit trail, hash chain, recovery from damage
 sm doctor                   scan for plaintext copies
 sm backup --out FILE        encrypted recovery archive
 sm restore --file FILE      verify or restore into an empty vault
@@ -190,6 +194,34 @@ Registered names and aliased refs refuse differing plaintext shadows unless
 `SM_ALLOW_PLAINTEXT=1` explicitly allows them. The dotenv parser supports
 single-line values and escaped newlines, not shell execution or interpolation.
 
+Missing values only stop a command that asks for them with `--only` or
+`--service`. Otherwise `sm` warns and runs without them.
+
+### Approving a project
+
+Commands and MCP tools refuse to use a project's `.agentsecrets.toml` and `.env*`
+files until you approve them:
+
+```sh
+sm trust            # shows the vault values used, .env names and endpoints
+sm trust --status   # exit 1 when approval is needed
+sm trust --revoke
+```
+
+`sm exec` and `sm inject` ask on the spot in a terminal. Approval covers the exact
+contents, so a `git pull` that changes them asks again. Edits made by `sm add`,
+`sm import` and similar keep an existing approval. `sm init` approves a manifest it
+has just created when there are no `.env` files yet.
+
+Even when approved, a project cannot unmask a global secret, change its allowed
+hosts, or undo `--request-only`. Variables that make programs load code, such as
+`PATH`, `BASH_ENV`, `NODE_OPTIONS` and `LD_PRELOAD`, are ignored in `.env` files.
+
+In CI there is nobody to ask: set `SM_TRUST_PROJECT=1`. It only works together with
+`SM_IDENTITY`, so it cannot be used against your real vault identity.
+
+### Templates
+
 Templates use `{{sm:NAME}}`. `inject` refuses existing output paths, creates a
 0600 file for the command, and removes it on normal or signal-handled
 completion. Substitution is raw: use the correct quoting for the target format.
@@ -247,6 +279,22 @@ The MCP server exposes only:
 - `secret_run` — runs a command with selected values in its environment and
   returns the exit code plus captured output.
 
+- `secret_request` — sends one HTTPS request and returns the status and redacted
+  body. `{{sm:NAME}}` works in headers, the body and basic auth, never in the URL.
+
+`secret_request` only sends a sensitive value to a host listed for it. Hosts are
+exact, with an optional port, and are changed in a terminal:
+
+```sh
+sm add --global STRIPE_SECRET_KEY --hosts api.stripe.com
+sm hosts STRIPE_SECRET_KEY                                 # show
+sm hosts STRIPE_SECRET_KEY api.stripe.com --request-only   # commands never get it
+sm hosts STRIPE_SECRET_KEY --clear
+```
+
+Redirects are returned, not followed. Compressed and binary bodies are withheld
+because they cannot be checked for credentials.
+
 There is no `secret_get`. Output is bounded; timeouts and cancellation are
 supported. Exact registered *sensitive* values in captured output are replaced
 with `[redacted:NAME]`. Encoded values, raw TTY output and alternate channels
@@ -270,7 +318,8 @@ action:
 - Group headers carry one `+` (add a secret to the group) and one `⋯` menu.
   The menu holds **Manage group**, and names the scope when a group spans
   both global and project entries.
-- `sm get NAME` prints one value to the terminal.
+- `sm get NAME` prints one value to the terminal. It refuses pipes and captured
+  output, where an agent would read it; use `sm exec` in scripts.
 - Every reveal appends a `reveal` entry to the audit log. Treat terminal
   scrollback, clipboard history and screenshots as copies you own.
 
@@ -364,8 +413,8 @@ cannot certify a transcript or repository as safe to share.
   outside the guarantee. `--only` and `service` are cooperative selection,
   not authorization.
 - **Audit** is tamper-evident, not tamper-proof.
-- **Advisory metadata:** `scope`, `hosts` and `default_ttl` are not enforced.
-  Proxy and dynamic delivery are not implemented.
+- **Advisory metadata:** `scope` and `default_ttl` are not enforced. `hosts` is
+  enforced by `secret_request` only. Dynamic delivery is not implemented.
 - **Test overrides:** `SM_CONFIG_DIR` and `SM_IDENTITY` are for CI and throwaway
   runs. Never commit them or put `SM_IDENTITY` in an agent config; it is stripped
   from task children.

@@ -74,6 +74,9 @@ func Build(loaded *manifest.Loaded, st Getter, projectDir string, opts Options) 
 	layers := make([]layer, 0, len(files)+1)
 	for _, f := range files {
 		res.Files = append(res.Files, f.path)
+		for _, k := range f.vars.dropUnsafe() {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("ignored %s from %s: it can change which code a command runs", k, filepath.Base(f.path)))
+		}
 		layers = append(layers, layer{source: f.path, vars: f.vars})
 	}
 
@@ -215,6 +218,17 @@ func Build(loaded *manifest.Loaded, st Getter, projectDir string, opts Options) 
 		if err != nil {
 			return nil, fmt.Errorf("secret %s: %w", secretName, err)
 		}
+		if !found && !selected[secretName] {
+			// A teammate's or stale entry must not block unrelated commands.
+			res.Warnings = append(res.Warnings, fmt.Sprintf("%s is declared but missing from the vault; %s is not set", secretName, envName))
+			delete(manifestBindings, envName)
+			delete(refBindings, envName)
+			delete(bindings, envName)
+			if d := effective[envName]; s.IsSensitive() && !d.ref && d.value != "" {
+				res.Redactions[d.value] = secretName
+			}
+			continue
+		}
 		if !found {
 			return nil, fmt.Errorf("secret %s is declared but missing from the vault (%s)", secretName, s.Ref)
 		}
@@ -234,8 +248,9 @@ func Build(loaded *manifest.Loaded, st Getter, projectDir string, opts Options) 
 			res.Warnings = append(res.Warnings,
 				fmt.Sprintf("%s: plaintext from %s overrides the vault (SM_ALLOW_PLAINTEXT=1)", envName, d.source))
 			values[envName] = d.value
-			if s, ok := merged.Secrets[envName]; ok && s.IsSensitive() {
-				res.Redactions[d.value] = envName
+			// envName may be an alias, so ask the secret it is bound to.
+			if merged.Secrets[bindings[envName]].IsSensitive() {
+				res.Redactions[d.value] = bindings[envName]
 			}
 			continue
 		}
@@ -303,6 +318,7 @@ func Build(loaded *manifest.Loaded, st Getter, projectDir string, opts Options) 
 		res.Secrets = append(res.Secrets, s)
 	}
 	sort.Strings(res.Secrets)
+	sort.Strings(res.Warnings)
 
 	return res, nil
 }

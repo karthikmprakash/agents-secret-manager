@@ -24,6 +24,7 @@ func TestServerTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SM_IDENTITY", id.String())
+	t.Setenv("SM_TRUST_PROJECT", "1")
 
 	v, err := vaultfile.Open(filepath.Join(cfg, "vault.age"), id.String())
 	if err != nil {
@@ -122,6 +123,7 @@ func TestRunToolFailureIsError(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SM_IDENTITY", id.String())
+	t.Setenv("SM_TRUST_PROJECT", "1")
 
 	if err := os.WriteFile(filepath.Join(proj, ".agentsecrets.toml"), []byte("[secrets]\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -174,6 +176,7 @@ func TestRunBoundsOutputAndRemovesIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SM_IDENTITY", id.String())
+	t.Setenv("SM_TRUST_PROJECT", "1")
 	if err := os.WriteFile(filepath.Join(proj, ".agentsecrets.toml"), []byte("[secrets]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +204,7 @@ func TestRunCancellationKillsShellGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SM_IDENTITY", id.String())
+	t.Setenv("SM_TRUST_PROJECT", "1")
 	if err := os.WriteFile(filepath.Join(proj, ".agentsecrets.toml"), []byte("[secrets]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

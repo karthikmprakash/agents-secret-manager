@@ -272,8 +272,15 @@ func TestMissingVaultValue(t *testing.T) {
 	loaded := loadedWith(dir, map[string]manifest.Secret{
 		"S": {Ref: "vault://s", Transport: manifest.TransportEnv},
 	})
-	if _, err := Build(loaded, fakeStore{}, dir, Options{Environ: []string{}}); err == nil {
-		t.Fatal("expected a missing vault error")
+	if _, err := Build(loaded, fakeStore{}, dir, Options{Environ: []string{}, Names: []string{"S"}}); err == nil {
+		t.Fatal("expected a missing vault error for a requested secret")
+	}
+	res, err := Build(loaded, fakeStore{}, dir, Options{Environ: []string{}})
+	if err != nil {
+		t.Fatalf("an unrequested missing secret blocked the command: %v", err)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "S") {
+		t.Fatalf("warnings = %v", res.Warnings)
 	}
 }
 

@@ -36,6 +36,10 @@ func withStdin(t *testing.T, input string, fn func() error) error {
 
 func TestGetPrintsValueAndAudits(t *testing.T) {
 	cliFixture(t)
+	// Values are only printed to a terminal; the refusal has its own test.
+	real := isTerminal
+	isTerminal = func(*os.File) bool { return true }
+	defer func() { isTerminal = real }()
 	if err := secrets.Initialize(); err != nil {
 		t.Fatal(err)
 	}

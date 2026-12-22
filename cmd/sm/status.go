@@ -11,7 +11,8 @@ import (
 	"github.com/karthikmprakash/agents-secret-manager/internal/config"
 	"github.com/karthikmprakash/agents-secret-manager/internal/keys"
 	"github.com/karthikmprakash/agents-secret-manager/internal/manifest"
-	"github.com/karthikmprakash/agents-secret-manager/internal/store/vaultfile"
+	"github.com/karthikmprakash/agents-secret-manager/internal/session"
+	"github.com/karthikmprakash/agents-secret-manager/internal/trust"
 	"github.com/karthikmprakash/agents-secret-manager/internal/update"
 	"github.com/karthikmprakash/agents-secret-manager/internal/wireup"
 )
@@ -38,7 +39,7 @@ func cmdStatus(args []string) error {
 	fmt.Printf("%s %s %s\n\n", bold("sm"), version, dim("· "+shortHome(dir)))
 
 	targets, _ := detectAgentTargets()
-	identity, identityErr := keys.Get()
+	_, identityErr := keys.Get()
 	vaultPath, _ := keys.VaultPath()
 	vaultExists := false
 	if vaultPath != "" {
@@ -75,7 +76,7 @@ func cmdStatus(args []string) error {
 		return nil
 	}
 
-	v, vaultErr := vaultfile.Open(vaultPath, identity)
+	v, vaultErr := session.OpenVault()
 	if vaultErr != nil {
 		field("vault", yellow("unavailable")+dim(" · "+vaultErr.Error()))
 		field("identity", green("✓ present"))
@@ -113,6 +114,14 @@ func cmdStatus(args []string) error {
 		}
 	}
 	field("vault", green("✓ ready")+dim(" · "+shortHome(vaultPath)))
+	projectDir := session.Dir(loaded, cwd)
+	if state, err := trust.Check(projectDir); err == nil && state != trust.NotNeeded {
+		text := green("✓ " + state.String())
+		if !state.OK() {
+			text = yellow(state.String()) + dim(" · review with ") + cyan("sm trust")
+		}
+		field("approval", text+dim(" · "+shortHome(projectDir)))
+	}
 	if os.Getenv("SM_IDENTITY") != "" {
 		field("identity", yellow("env override")+dim(" · testing only"))
 	} else {

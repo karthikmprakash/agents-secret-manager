@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/karthikmprakash/agents-secret-manager/internal/redact"
 	"github.com/karthikmprakash/agents-secret-manager/internal/resolve"
 )
 
@@ -57,7 +58,10 @@ type Result struct {
 type scanner struct {
 	secrets []Secret
 	managed map[string]bool
-	result  *Result
+	// parts are single lines of multi-line values, which a line scan would miss.
+	parts    []Secret
+	reported map[string]bool
+	result   *Result
 }
 
 type target struct {
@@ -71,6 +75,18 @@ func Run(opts Options, secrets []Secret, managedNames []string) *Result {
 		secrets: append([]Secret(nil), secrets...),
 		managed: map[string]bool{},
 		result:  &Result{},
+
+		reported: map[string]bool{},
+	}
+	for _, sec := range s.secrets {
+		for _, f := range redact.Fragments(sec.Value) {
+			// Key material has no spaces; prose and JSON fields do. Escaped
+			// single-line copies of the whole value are always worth reporting.
+			if strings.Contains(f, "\n") || (len(f) < 12 || strings.ContainsAny(f, " \t")) && !strings.Contains(f, `\n`) {
+				continue
+			}
+			s.parts = append(s.parts, Secret{Value: f, Name: sec.Name})
+		}
 	}
 	sort.Slice(s.secrets, func(i, j int) bool {
 		return len(s.secrets[i].Value) > len(s.secrets[j].Value)
@@ -212,6 +228,25 @@ func (s *scanner) check(line, loc string, lineNo int) bool {
 			// Never echo surrounding transcript text: it may contain a different,
 			// unregistered credential on the same line.
 			Snippet: "[redacted:" + sec.Name + "]",
+		})
+		return true
+	}
+
+	for _, part := range s.parts {
+		if !strings.Contains(line, part.Value) {
+			continue
+		}
+		// One finding per file: every line of a leaked key would match.
+		if key := loc + "\x00" + part.Name; s.reported[key] {
+			return false
+		} else {
+			s.reported[key] = true
+		}
+		s.result.Findings = append(s.result.Findings, Finding{
+			Location: fmt.Sprintf("%s:%d", loc, lineNo),
+			Kind:     "value",
+			Name:     part.Name,
+			Snippet:  "[redacted:" + part.Name + "] (part of a multi-line value)",
 		})
 		return true
 	}

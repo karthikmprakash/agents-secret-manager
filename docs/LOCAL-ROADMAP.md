@@ -11,6 +11,9 @@ They are proposals, not implemented guarantees.
 - Service-label management with guarded Undo.
 - Passphrase-encrypted local export, verification and empty-vault restore.
 
+- Entry rename and delete, keeping values another known manifest still uses.
+- Project approval, and host-bound requests that keep credentials out of commands.
+
 ## Recommended next
 
 1. **Service environments and variable aliases.** Separate development/staging/
@@ -36,10 +39,7 @@ They are proposals, not implemented guarantees.
    processes or defending against arbitrary same-user code.
 7. **Power-user navigation.** Command palette, saved service filters and bulk
    organization, while keeping raw credentials off the clipboard by default.
-8. **Entry lifecycle and metadata.** Explicit rename/delete with confirmation,
-   deliberate handling of shared vault paths, and local notes/tags/URLs for
-   humans. Deleting a declaration must never silently orphan or remove a value
-   another project still references.
+8. **Entry metadata.** Local notes, tags and URLs for humans.
 
 ## Constraints
 

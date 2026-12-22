@@ -71,7 +71,10 @@ starts a throwaway UI fixture and refreshes both themes for the README and site.
 | `internal/keys/` | Keychain identity lookup/create (with the test override) |
 | `internal/resolve/` | `.env` chain, precedence, injection and its redaction set |
 | `internal/redact/` | Streaming exact-value masker |
-| `internal/mcpserver/` | MCP tools: `secret_list`, `secret_run` |
+| `internal/session/` | Directory to project, approval check and open vault |
+| `internal/trust/` | Approval of project manifests and `.env` files |
+| `internal/request/` | Host-bound HTTPS requests for `secret_request` |
+| `internal/mcpserver/` | MCP tools: `secret_list`, `secret_run`, `secret_request` |
 | `internal/wireup/` | Harness detection, status and wiring; manual snippets |
 | `internal/agentcfg/` | Comment-preserving merges for JSON/YAML/TOML agent configs |
 | `internal/secrets/` | Shared validated mutations used by CLI and UI |

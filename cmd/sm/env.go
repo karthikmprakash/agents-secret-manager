@@ -8,9 +8,8 @@ import (
 	"sort"
 	"text/tabwriter"
 
-	"github.com/karthikmprakash/agents-secret-manager/internal/keys"
 	"github.com/karthikmprakash/agents-secret-manager/internal/manifest"
-	"github.com/karthikmprakash/agents-secret-manager/internal/store/vaultfile"
+	"github.com/karthikmprakash/agents-secret-manager/internal/session"
 )
 
 type envRow struct {
@@ -53,15 +52,7 @@ func cmdEnv(args []string) error {
 	}
 	merged := loaded.Merged()
 
-	identity, err := keys.Get()
-	if err != nil {
-		return err
-	}
-	vaultPath, err := keys.VaultPath()
-	if err != nil {
-		return err
-	}
-	v, err := vaultfile.Open(vaultPath, identity)
+	v, err := session.OpenVault()
 	if err != nil {
 		return err
 	}

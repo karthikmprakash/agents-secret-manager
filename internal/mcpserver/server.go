@@ -1,7 +1,8 @@
 // Package mcpserver exposes the vault over the Model Context Protocol (stdio).
 //
-// Tools: secret_list and secret_run. There is deliberately no secret_get:
-// values are injected into child processes and never returned to the model.
+// Tools: secret_list, secret_run and secret_request. There is deliberately no secret_get:
+// values go to child processes or allowed hosts and are never returned to the
+// model.
 package mcpserver
 
 import (
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,18 +22,21 @@ import (
 
 	"github.com/karthikmprakash/agents-secret-manager/internal/audit"
 	"github.com/karthikmprakash/agents-secret-manager/internal/config"
-	"github.com/karthikmprakash/agents-secret-manager/internal/keys"
 	"github.com/karthikmprakash/agents-secret-manager/internal/manifest"
 	"github.com/karthikmprakash/agents-secret-manager/internal/redact"
+	"github.com/karthikmprakash/agents-secret-manager/internal/request"
 	"github.com/karthikmprakash/agents-secret-manager/internal/resolve"
 	"github.com/karthikmprakash/agents-secret-manager/internal/runner"
-	"github.com/karthikmprakash/agents-secret-manager/internal/store/vaultfile"
+	"github.com/karthikmprakash/agents-secret-manager/internal/session"
+	"github.com/karthikmprakash/agents-secret-manager/internal/trust"
 )
 
 const instructions = `You are connected to the user's local secrets vault (sm).
 
 Rules:
 - When a command needs credentials (aws, modal, gh, kubectl, database clients, package publishing), call secret_run with the full shell command instead of asking the user for keys or reading .env files.
+- For a plain HTTPS API call, prefer secret_request when secret_list shows the API's host for that secret: the credential then never reaches a command.
+- If a tool reports that a project is not approved, ask the user to run sm trust in that directory. Do not try to approve it yourself or work around it.
 - Call secret_list to see which secret names exist and whether they are present in the vault.
 - Credentials are injected into the child process. Known exact values in output are redacted as [redacted:NAME]. This is not a sandbox; do not run untrusted code or attempt to reveal or encode credentials.
 - Use names to request only the secrets needed for a command, or service to request a whole group (e.g. service: "stripe"). Omit both only when the required names are not known. Entries marked sensitive=false are plain config (base URLs, model names): injected like the rest, but not masked and not secrets.
@@ -81,36 +86,33 @@ func newServer(version string) *mcp.Server {
 			"Never ask the user for secrets.",
 	}, runTool)
 
+	mcp.AddTool(server, &mcp.Tool{
+		Name:  "secret_request",
+		Title: "HTTPS request with secrets",
+		Description: "Send one HTTPS request with credentials filled in by sm. Write {{sm:NAME}} in a header, the body or basic auth. " +
+			"The credential is never exposed to a command, and is only sent to hosts the user allowed for it (see hosts in secret_list). " +
+			"Prefer this over secret_run with curl when the secret lists the host. Redirects are not followed.",
+	}, requestTool)
+
 	return server
 }
 
 func listTool(ctx context.Context, req *mcp.CallToolRequest, args listArgs) (*mcp.CallToolResult, any, error) {
-	cwd, err := resolveCwd(args.Cwd)
+	project, _, err := openProject(args.Cwd)
 	if err != nil {
 		return nil, nil, err
 	}
-	loaded, err := loadLayers(cwd)
-	if err != nil {
-		return nil, nil, err
-	}
-	merged := loaded.Merged()
+	merged := project.Loaded.Merged()
 
 	status := map[string]string{}
-	if identity, err := keys.Get(); err == nil {
-		if vp, err := keys.VaultPath(); err == nil {
-			if v, err := vaultfile.Open(vp, identity); err == nil {
-				for name, s := range merged.Secrets {
-					ref, err := manifest.ParseRef(s.Ref)
-					if err != nil {
-						status[name] = "invalid ref"
-						continue
-					}
-					if _, found, _ := v.Get(ref.Path); found {
-						status[name] = "present"
-					} else {
-						status[name] = "missing"
-					}
-				}
+	if v, err := session.OpenVault(); err == nil {
+		for name, s := range merged.Secrets {
+			if _, found, err := session.Value(v, s); err != nil {
+				status[name] = "invalid ref"
+			} else if found {
+				status[name] = "present"
+			} else {
+				status[name] = "missing"
 			}
 		}
 	}
@@ -121,6 +123,8 @@ func listTool(ctx context.Context, req *mcp.CallToolRequest, args listArgs) (*mc
 		Transport string `json:"transport"`
 		Sensitive bool   `json:"sensitive"`
 		Status    string `json:"status"`
+		// Hosts secret_request may send the value to.
+		Hosts []string `json:"hosts,omitempty"`
 	}
 	items := make([]item, 0, len(merged.Secrets))
 	for name, s := range merged.Secrets {
@@ -128,17 +132,20 @@ func listTool(ctx context.Context, req *mcp.CallToolRequest, args listArgs) (*mc
 		if st == "" {
 			st = "unknown (vault unavailable)"
 		}
-		items = append(items, item{Name: name, Service: s.Service, Transport: s.Transport, Sensitive: s.IsSensitive(), Status: st})
+		items = append(items, item{Name: name, Service: s.Service, Transport: s.Transport, Sensitive: s.IsSensitive(), Status: st, Hosts: s.Hosts})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 
-	manifestPath := loaded.ProjectPath
+	manifestPath := project.Loaded.ProjectPath
 	if manifestPath == "" {
 		manifestPath = "(global only)"
 	}
 	payload := map[string]any{
 		"manifest": manifestPath,
 		"secrets":  items,
+	}
+	if state, err := trust.Check(project.Dir); err != nil || !state.OK() {
+		payload["approval"] = "project files are not approved; ask the user to run `sm trust` in " + project.Dir
 	}
 	out, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
@@ -151,28 +158,15 @@ func runTool(ctx context.Context, req *mcp.CallToolRequest, args runArgs) (*mcp.
 	if strings.TrimSpace(args.Command) == "" {
 		return nil, nil, fmt.Errorf("command is required")
 	}
-	cwd, err := resolveCwd(args.Cwd)
+	project, cwd, err := openProject(args.Cwd)
 	if err != nil {
 		return nil, nil, err
 	}
-	loaded, err := loadLayers(cwd)
-	if err != nil {
+	if err := project.RequireTrust(); err != nil {
 		return nil, nil, err
 	}
-	projectDir := cwd
-	if loaded.ProjectPath != "" {
-		projectDir = filepath.Dir(loaded.ProjectPath)
-	}
-
-	identity, err := keys.Get()
-	if err != nil {
-		return nil, nil, err
-	}
-	vp, err := keys.VaultPath()
-	if err != nil {
-		return nil, nil, err
-	}
-	v, err := vaultfile.Open(vp, identity)
+	loaded := project.Loaded
+	v, err := session.OpenVault()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -184,7 +178,7 @@ func runTool(ctx context.Context, req *mcp.CallToolRequest, args runArgs) (*mcp.
 		}
 		selected = append(selected, members...)
 	}
-	res, err := resolve.Build(loaded, v, projectDir, resolve.Options{
+	res, err := resolve.Build(loaded, v, project.Dir, resolve.Options{
 		AllowPlaintext: os.Getenv("SM_ALLOW_PLAINTEXT") == "1",
 		Names:          selected,
 	})
@@ -256,6 +250,9 @@ func runTool(ctx context.Context, req *mcp.CallToolRequest, args runArgs) (*mcp.
 	if output.truncated {
 		text += "\n… output truncated"
 	}
+	for _, w := range res.Warnings {
+		text = "sm: " + redact.String(w, labels) + "\n" + text
+	}
 	result := &mcp.CallToolResult{
 		Content: []mcp.Content{
 			&mcp.TextContent{Text: fmt.Sprintf("exit %d · %s\n%s", code, elapsed.Round(time.Millisecond), text)},
@@ -282,17 +279,104 @@ func (w *boundedOutput) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+type requestArgs struct {
+	URL            string            `json:"url" jsonschema:"https URL; placeholders are not allowed here"`
+	Method         string            `json:"method,omitempty" jsonschema:"HTTP method (default GET)"`
+	Headers        map[string]string `json:"headers,omitempty" jsonschema:"request headers; values may contain {{sm:NAME}}, e.g. {\"Authorization\": \"Bearer {{sm:OPENAI_API_KEY}}\"}"`
+	Body           string            `json:"body,omitempty" jsonschema:"request body; may contain {{sm:NAME}}"`
+	Username       string            `json:"username,omitempty" jsonschema:"HTTP basic auth user; may contain {{sm:NAME}}"`
+	Password       string            `json:"password,omitempty" jsonschema:"HTTP basic auth password; may contain {{sm:NAME}}"`
+	Cwd            string            `json:"cwd,omitempty" jsonschema:"optional project directory; defaults to the agent's working directory"`
+	TimeoutSeconds int               `json:"timeout_seconds,omitempty" jsonschema:"timeout in seconds (default 60, maximum 600)"`
+}
+
+// requestTransport is replaced in tests.
+var requestTransport http.RoundTripper = http.DefaultTransport
+
+func requestTool(ctx context.Context, req *mcp.CallToolRequest, args requestArgs) (*mcp.CallToolResult, any, error) {
+	timeout := args.TimeoutSeconds
+	if timeout == 0 {
+		timeout = 60
+	}
+	if timeout < 1 || timeout > 600 {
+		return nil, nil, fmt.Errorf("timeout_seconds must be between 1 and 600")
+	}
+	project, cwd, err := openProject(args.Cwd)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := project.RequireTrust(); err != nil {
+		return nil, nil, err
+	}
+	v, err := session.OpenVault()
+	if err != nil {
+		return nil, nil, err
+	}
+	merged := project.Loaded.Merged()
+	lookup := func(s manifest.Secret) (string, bool, error) { return session.Value(v, s) }
+	redactions := map[string]string{}
+	for name, s := range merged.Secrets {
+		if value, found, err := lookup(s); err == nil && found && value != "" && s.IsSensitive() {
+			redactions[value] = name
+		}
+	}
+	prepared, err := request.Prepare(request.Spec{
+		Method: args.Method, URL: args.URL, Headers: args.Headers, Body: args.Body,
+		Username: args.Username, Password: args.Password,
+	}, merged, lookup, redactions)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	auditDir, err := config.Dir()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := audit.Append(auditDir, audit.Entry{
+		TS: time.Now().UTC().Format(time.RFC3339), Session: audit.NewSession(), Action: "request",
+		Cmd: prepared.Target, Secrets: prepared.Secrets, CWD: cwd,
+	}); err != nil {
+		return nil, nil, fmt.Errorf("append audit log: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+	resp, err := prepared.Do(ctx, requestTransport, 100_000)
+	if err != nil {
+		return nil, nil, err
+	}
+	text := fmt.Sprintf("HTTP %d", resp.Status)
+	if resp.ContentType != "" {
+		text += " · " + resp.ContentType
+	}
+	if resp.Location != "" {
+		text += "\nredirect not followed: " + resp.Location
+	}
+	text += "\n" + resp.Body
+	if resp.Truncated {
+		text += "\n… output truncated"
+	}
+	result := textResult(text)
+	result.IsError = resp.Status >= 400
+	return result, nil, nil
+}
+
 func textResult(text string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
 }
 
-// loadLayers wraps the "no manifest" error with the global-secret hint.
-func loadLayers(cwd string) (*manifest.Loaded, error) {
-	loaded, err := manifest.LoadLayers(cwd)
+// openProject resolves cwd and loads its declarations, with a setup hint when
+// there are none.
+func openProject(dir string) (*session.Project, string, error) {
+	cwd, err := resolveCwd(dir)
 	if err != nil {
-		return nil, fmt.Errorf("%w — add global secrets with `sm add --global NAME`, or run `sm init` in a project", err)
+		return nil, "", err
 	}
-	return loaded, nil
+	project, err := session.Load(cwd)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w — add global secrets with `sm add --global NAME`, or run `sm init` in a project", err)
+	}
+	return project, cwd, nil
 }
 
 func resolveCwd(arg string) (string, error) {

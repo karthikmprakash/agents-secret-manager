@@ -5,12 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 
-	"github.com/karthikmprakash/agents-secret-manager/internal/keys"
 	"github.com/karthikmprakash/agents-secret-manager/internal/manifest"
 	"github.com/karthikmprakash/agents-secret-manager/internal/scan"
-	"github.com/karthikmprakash/agents-secret-manager/internal/store/vaultfile"
+	"github.com/karthikmprakash/agents-secret-manager/internal/session"
 )
 
 func cmdDoctor(args []string) error {
@@ -35,20 +33,9 @@ func cmdDoctor(args []string) error {
 	if err != nil {
 		return err
 	}
-	projectDir := cwd
-	if loaded.ProjectPath != "" {
-		projectDir = filepath.Dir(loaded.ProjectPath)
-	}
+	projectDir := session.Dir(loaded, cwd)
 
-	identity, err := keys.Get()
-	if err != nil {
-		return err
-	}
-	vaultPath, err := keys.VaultPath()
-	if err != nil {
-		return err
-	}
-	v, err := vaultfile.Open(vaultPath, identity)
+	v, err := session.OpenVault()
 	if err != nil {
 		return err
 	}
