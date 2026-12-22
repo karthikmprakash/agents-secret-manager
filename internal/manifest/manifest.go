@@ -294,10 +294,58 @@ func (l *Loaded) Merged() *Manifest {
 			out.Project.DefaultTTL = l.Project.Project.DefaultTTL
 		}
 		for k, v := range l.Project.Secrets {
-			out.Secrets[k] = v
+			out.Secrets[k] = l.guard(v)
 		}
 	}
 	return out
+}
+
+// guard stops a project manifest from weakening how a value it does not own is
+// protected. A repository may reference shared values, but it may not unmask
+// them, move them out of host-bound delivery, or choose where they are sent.
+func (l *Loaded) guard(s Secret) Secret {
+	ref, err := ParseRef(s.Ref)
+	if err != nil {
+		return s
+	}
+	own, _ := ParseRef(DefaultRef(l.ProjectPath, "x"))
+	owned := strings.HasPrefix(ref.Path, strings.TrimSuffix(own.Path, "x"))
+
+	shared, sharedConfig := false, true
+	if l.Global != nil {
+		names := make([]string, 0, len(l.Global.Secrets))
+		for name := range l.Global.Secrets {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		var hosts []string
+		for _, name := range names {
+			g := l.Global.Secrets[name]
+			gref, err := ParseRef(g.Ref)
+			if err != nil || gref.Path != ref.Path {
+				continue
+			}
+			if !shared {
+				hosts = g.Hosts
+			}
+			shared = true
+			sharedConfig = sharedConfig && !g.IsSensitive()
+			if g.Transport == TransportProxy {
+				s.Transport = TransportProxy
+				hosts = g.Hosts
+			}
+		}
+		if shared {
+			s.Hosts = hosts
+		}
+	}
+	if !shared && strings.HasPrefix(ref.Path, "global/") {
+		s.Hosts = nil // no global declaration vouches for these hosts
+	}
+	if shared && !sharedConfig || !shared && !owned {
+		s.Sensitive = nil
+	}
+	return s
 }
 
 var bareKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -337,6 +385,107 @@ func SetService(path, name, service string) error {
 
 // SetServices applies a whole group's label changes in one validated write.
 func SetServices(path string, services map[string]string) error {
+	return edit(path, func(m *Manifest, text string) (string, error) {
+		names := make([]string, 0, len(services))
+		for name := range services {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		var err error
+		for _, name := range names {
+			entry, ok := m.Secrets[name]
+			if !ok {
+				return "", fmt.Errorf("entry is not declared")
+			}
+			entry.Service = services[name]
+			m.Secrets[name] = entry
+			line := ""
+			if entry.Service != "" {
+				line = fmt.Sprintf("service = %q", entry.Service)
+			}
+			if text, err = setField(text, name, "service", line); err != nil {
+				return "", err
+			}
+		}
+		return text, nil
+	})
+}
+
+// SetHosts replaces the hosts an entry may be sent to. proxyOnly also stops it
+// from being injected into commands.
+func SetHosts(path, name string, hosts []string, proxyOnly bool) error {
+	return edit(path, func(m *Manifest, text string) (string, error) {
+		entry, ok := m.Secrets[name]
+		if !ok {
+			return "", fmt.Errorf("entry is not declared")
+		}
+		line := ""
+		entry.Hosts = nil
+		if len(hosts) > 0 {
+			entry.Hosts = hosts
+			line = "hosts = [" + quoteList(hosts) + "]"
+		}
+		text, err := setField(text, name, "hosts", line)
+		if err != nil {
+			return "", err
+		}
+		if proxyOnly {
+			entry.Transport = TransportProxy
+			if text, err = setField(text, name, "transport", fmt.Sprintf("transport = %q", TransportProxy)); err != nil {
+				return "", err
+			}
+		}
+		m.Secrets[name] = entry
+		return text, nil
+	})
+}
+
+// RemoveSecret deletes one entry. Vault values are not touched.
+func RemoveSecret(path, name string) error {
+	return edit(path, func(m *Manifest, text string) (string, error) {
+		if _, ok := m.Secrets[name]; !ok {
+			return "", fmt.Errorf("entry is not declared")
+		}
+		delete(m.Secrets, name)
+		lines := strings.Split(text, "\n")
+		start, end, err := entryRange(lines, name)
+		if err != nil {
+			return "", err
+		}
+		// Keep comments that introduce the next table.
+		for end > start+1 && strings.HasPrefix(strings.TrimSpace(lines[end-1]), "#") {
+			end--
+		}
+		return strings.Join(append(append([]string{}, lines[:start]...), lines[end:]...), "\n"), nil
+	})
+}
+
+// RenameSecret changes an entry's name and keeps its reference, so other
+// manifests that use the same value keep working.
+func RenameSecret(path, from, to string) error {
+	return edit(path, func(m *Manifest, text string) (string, error) {
+		entry, ok := m.Secrets[from]
+		if !ok {
+			return "", fmt.Errorf("entry is not declared")
+		}
+		if _, exists := m.Secrets[to]; exists {
+			return "", fmt.Errorf("%s already exists", to)
+		}
+		delete(m.Secrets, from)
+		m.Secrets[to] = entry
+		lines := strings.Split(text, "\n")
+		start, _, err := entryRange(lines, from)
+		if err != nil {
+			return "", err
+		}
+		lines[start] = "[secrets." + to + "]"
+		return strings.Join(lines, "\n"), nil
+	})
+}
+
+// edit applies a text change that must decode to exactly the manifest the
+// callback describes. Anything else leaves the file untouched.
+func edit(path string, change func(*Manifest, string) (string, error)) error {
 	unlock, err := safeio.Lock(path + ".lock")
 	if err != nil {
 		return err
@@ -355,40 +504,25 @@ func SetServices(path string, services map[string]string) error {
 	if err := expected.Validate(); err != nil {
 		return err
 	}
-	for name, service := range services {
-		entry, ok := expected.Secrets[name]
-		if !ok {
-			return fmt.Errorf("entry is not declared")
-		}
-		entry.Service = service
-		expected.Secrets[name] = entry
+	if expected.Secrets == nil {
+		expected.Secrets = map[string]Secret{}
 	}
-	var errEdit error
-	names := make([]string, 0, len(services))
-	for name := range services {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		text, errEdit = setServiceText(text, name, services[name])
-		if errEdit != nil {
-			return errEdit
-		}
+	text, err = change(&expected, text)
+	if err != nil {
+		return err
 	}
 	var check Manifest
 	if _, err := toml.Decode(text, &check); err != nil {
-		return fmt.Errorf("group edit would produce invalid TOML; manifest unchanged")
+		return fmt.Errorf("edit would produce invalid TOML; manifest unchanged")
 	}
 	if err := check.Validate(); err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(expected, check) {
-		return fmt.Errorf("group edit would change other manifest data; nothing changed")
+	if check.Secrets == nil {
+		check.Secrets = map[string]Secret{}
 	}
-	for name, service := range services {
-		if check.Secrets[name].Service != service {
-			return fmt.Errorf("group edit did not apply cleanly")
-		}
+	if !reflect.DeepEqual(expected, check) {
+		return fmt.Errorf("edit would change other manifest data; nothing changed")
 	}
 	if bytes.Equal(data, []byte(text)) {
 		return nil
@@ -396,10 +530,10 @@ func SetServices(path string, services map[string]string) error {
 	return safeio.Write(path, []byte(text), 0o600)
 }
 
-func setServiceText(text, name, service string) (string, error) {
+// entryRange finds the lines of one plain [secrets.NAME] table.
+func entryRange(lines []string, name string) (start, end int, err error) {
 	header := "[secrets." + name + "]"
-	lines := strings.Split(text, "\n")
-	start := -1
+	start = -1
 	for i, line := range lines {
 		if strings.TrimSpace(line) == header {
 			start = i
@@ -407,19 +541,28 @@ func setServiceText(text, name, service string) (string, error) {
 		}
 	}
 	if start == -1 {
-		return "", fmt.Errorf("no %s entry; use a plain [secrets.NAME] table for group editing", header)
+		return 0, 0, fmt.Errorf("no %s entry; use a plain [secrets.NAME] table to edit it here", header)
 	}
-	end := len(lines)
+	end = len(lines)
 	for i := start + 1; i < len(lines); i++ {
 		if strings.HasPrefix(strings.TrimSpace(lines[i]), "[") {
 			end = i
 			break
 		}
 	}
+	return start, end, nil
+}
 
+// setField replaces one single-line key in an entry. An empty line removes it.
+func setField(text, name, field, replacement string) (string, error) {
+	lines := strings.Split(text, "\n")
+	start, end, err := entryRange(lines, name)
+	if err != nil {
+		return "", err
+	}
 	var kept []string
 	for _, line := range lines[start+1 : end] {
-		if key, _, ok := strings.Cut(strings.TrimSpace(line), "="); ok && strings.TrimSpace(key) == "service" {
+		if key, _, ok := strings.Cut(strings.TrimSpace(line), "="); ok && strings.TrimSpace(key) == field {
 			continue
 		}
 		kept = append(kept, line)
@@ -430,14 +573,12 @@ func setServiceText(text, name, service string) (string, error) {
 	}
 	out := append([]string{}, lines[:start+1]...)
 	out = append(out, kept[:last+1]...)
-	if service != "" {
-		out = append(out, fmt.Sprintf("service = %q", service))
+	if replacement != "" {
+		out = append(out, replacement)
 	}
 	out = append(out, kept[last+1:]...)
 	out = append(out, lines[end:]...)
-	updated := strings.Join(out, "\n")
-
-	return updated, nil
+	return strings.Join(out, "\n"), nil
 }
 
 // AppendSecret appends a [secrets.NAME] block to the manifest file, preserving

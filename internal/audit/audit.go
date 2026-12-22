@@ -15,6 +15,9 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
+
+	"github.com/karthikmprakash/agents-secret-manager/internal/safeio"
 )
 
 const fileName = "audit.jsonl"
@@ -67,7 +70,7 @@ func Append(dir string, e Entry) error {
 	}
 	lines := splitLines(data)
 	if len(data) > 0 && data[len(data)-1] != '\n' {
-		return fmt.Errorf("audit log has an incomplete last entry; repair it before continuing")
+		return fmt.Errorf("audit log has an incomplete last entry; run `sm log repair`")
 	}
 	if _, err := verifyLines(lines); err != nil {
 		return err
@@ -84,6 +87,56 @@ func Append(dir string, e Entry) error {
 		return err
 	}
 	return f.Sync()
+}
+
+// Repair makes a damaged log usable again. The original bytes are kept in the
+// returned archive. A torn last entry is dropped; if the chain itself is
+// broken, a new log starts. The first entry afterwards names the archive and
+// its hash, so the repair stays visible. An intact log returns "".
+func Repair(dir string) (string, error) {
+	f, err := os.OpenFile(Path(dir), os.O_RDWR, 0o600)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return "", err
+	}
+	archive, sum, err := repairLocked(dir, f)
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	if err != nil || archive == "" {
+		return "", err
+	}
+	return archive, Append(dir, Entry{
+		TS: time.Now().UTC().Format(time.RFC3339), Session: NewSession(), Action: "repair",
+		Cmd: "sm log repair: original kept as " + filepath.Base(archive) + " " + sum,
+	})
+}
+
+func repairLocked(dir string, f *os.File) (archive, sum string, err error) {
+	data, err := os.ReadFile(Path(dir))
+	if err != nil {
+		return "", "", err
+	}
+	keep := strings.LastIndexByte(string(data), '\n') + 1
+	_, chainErr := verifyLines(splitLines(data[:keep]))
+	if chainErr == nil && keep == len(data) {
+		return "", "", nil
+	}
+	if chainErr != nil {
+		keep = 0
+	}
+	archive = Path(dir) + ".damaged-" + time.Now().UTC().Format("20060102T150405.000000000")
+	if err := safeio.Write(archive, data, 0o600); err != nil {
+		return "", "", err
+	}
+	if err := f.Truncate(int64(keep)); err != nil {
+		return "", "", err
+	}
+	return archive, Hash(string(data)), f.Sync()
 }
 
 // Read returns all entries.

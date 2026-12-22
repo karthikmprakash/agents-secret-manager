@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,12 +14,10 @@ import (
 
 	"github.com/karthikmprakash/agents-secret-manager/internal/audit"
 	"github.com/karthikmprakash/agents-secret-manager/internal/config"
-	"github.com/karthikmprakash/agents-secret-manager/internal/keys"
-	"github.com/karthikmprakash/agents-secret-manager/internal/manifest"
 	"github.com/karthikmprakash/agents-secret-manager/internal/redact"
 	"github.com/karthikmprakash/agents-secret-manager/internal/resolve"
 	"github.com/karthikmprakash/agents-secret-manager/internal/runner"
-	"github.com/karthikmprakash/agents-secret-manager/internal/store/vaultfile"
+	"github.com/karthikmprakash/agents-secret-manager/internal/session"
 )
 
 // exitCodeError carries the child's exit code through main without printing it.
@@ -56,10 +53,14 @@ func cmdExec(args []string) error {
 	if err != nil {
 		return err
 	}
-	loaded, err := manifest.LoadLayers(cwd)
+	project, err := session.Load(cwd)
 	if err != nil {
 		return err
 	}
+	if err := requireTrust(project); err != nil {
+		return err
+	}
+	loaded := project.Loaded
 
 	selected := splitNames(*only)
 	for _, svc := range splitNames(*service) {
@@ -70,26 +71,12 @@ func cmdExec(args []string) error {
 		selected = append(selected, members...)
 	}
 
-	// .env files live next to the project manifest (cwd for global-only).
-	projectDir := cwd
-	if loaded.ProjectPath != "" {
-		projectDir = filepath.Dir(loaded.ProjectPath)
-	}
-
-	identity, err := keys.Get()
-	if err != nil {
-		return err
-	}
-	vaultPath, err := keys.VaultPath()
-	if err != nil {
-		return err
-	}
-	v, err := vaultfile.Open(vaultPath, identity)
+	v, err := session.OpenVault()
 	if err != nil {
 		return err
 	}
 
-	res, err := resolve.Build(loaded, v, projectDir, resolve.Options{
+	res, err := resolve.Build(loaded, v, project.Dir, resolve.Options{
 		Profile:        *profile,
 		AllowPlaintext: os.Getenv("SM_ALLOW_PLAINTEXT") == "1",
 		Names:          selected,

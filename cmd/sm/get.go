@@ -9,9 +9,8 @@ import (
 
 	"github.com/karthikmprakash/agents-secret-manager/internal/audit"
 	"github.com/karthikmprakash/agents-secret-manager/internal/config"
-	"github.com/karthikmprakash/agents-secret-manager/internal/keys"
 	"github.com/karthikmprakash/agents-secret-manager/internal/manifest"
-	"github.com/karthikmprakash/agents-secret-manager/internal/store/vaultfile"
+	"github.com/karthikmprakash/agents-secret-manager/internal/session"
 )
 
 // cmdGet prints one value to the local terminal and records a reveal. This is
@@ -36,6 +35,12 @@ func cmdGet(args []string) error {
 	}
 	if !manifest.ValidName(name) {
 		return fmt.Errorf("invalid secret name")
+	}
+
+	// Anything that captures stdout, an agent's shell included, would put the
+	// value in its log or context.
+	if !isTerminal(os.Stdout) {
+		return fmt.Errorf("sm get only prints to a terminal — run the command that needs %s with `sm exec --only %s -- <command>`", name, name)
 	}
 
 	cwd, err := os.Getwd()
@@ -72,15 +77,7 @@ func cmdGet(args []string) error {
 	if err != nil {
 		return err
 	}
-	identity, err := keys.Get()
-	if err != nil {
-		return err
-	}
-	vaultPath, err := keys.VaultPath()
-	if err != nil {
-		return err
-	}
-	v, err := vaultfile.Open(vaultPath, identity)
+	v, err := session.OpenVault()
 	if err != nil {
 		return err
 	}

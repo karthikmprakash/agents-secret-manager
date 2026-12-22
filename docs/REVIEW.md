@@ -5,6 +5,12 @@ configuration adapters, loopback API, embedded UI, Swift shell and Mac build.
 This is a source review with regression testing, not an independent penetration
 test or production security certification.
 
+> **Update, unreleased.** A second review reproduced and fixed several further
+> problems; see the Unreleased section of the [changelog](../CHANGELOG.md). Two
+> statements below are superseded: the UI no longer uses a session cookie, and
+> `hosts` is now enforced for `secret_request`. Still open: a broker process outside
+> the agent's own user account, with OS-level approval, and a notarized Mac build.
+
 ## Outcome
 
 The original implementation was a working prototype, not a release-ready

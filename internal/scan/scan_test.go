@@ -68,3 +68,20 @@ func TestRunClean(t *testing.T) {
 		t.Error("expected files to be scanned")
 	}
 }
+
+func TestFindsMultilineValue(t *testing.T) {
+	key := "-----BEGIN KEY-----\nabcdefghijkl\nmnopqrstuvwx\n-----END KEY-----"
+	for name, text := range map[string]string{
+		"lines":   "K=\"" + key + "\"\n",
+		"escaped": `{"k":"` + strings.ReplaceAll(key, "\n", `\n`) + `"}`,
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".env.bak"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res := Run(Options{ProjectDir: dir, NoHistory: true}, []Secret{{Value: key, Name: "PEM"}}, nil)
+		if len(res.Findings) != 1 || strings.Contains(res.Findings[0].Snippet, "abcdefghijkl") {
+			t.Errorf("%s: findings = %+v", name, res.Findings)
+		}
+	}
+}

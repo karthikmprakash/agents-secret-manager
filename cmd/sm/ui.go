@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"syscall"
 
 	"github.com/karthikmprakash/agents-secret-manager/internal/uiserver"
@@ -37,11 +38,17 @@ func cmdUi(args []string) error {
 	fmt.Println(srv.URL)
 
 	if !*noOpen {
-		_ = exec.Command("open", srv.URL).Start()
+		opener := "xdg-open"
+		if runtime.GOOS == "darwin" {
+			opener = "open"
+		}
+		if err := exec.Command(opener, srv.URL).Start(); err != nil {
+			fmt.Fprintln(os.Stderr, "sm: could not open a browser; open the link above yourself")
+		}
 	}
 
 	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	<-sig
 	return nil
 }

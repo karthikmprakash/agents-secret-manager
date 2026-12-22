@@ -64,6 +64,6 @@ func cmdConfig(args []string) error {
 		fmt.Println()
 	}
 	fmt.Println(dim("The command is this machine's absolute path to sm; use each machine's own path."))
-	fmt.Println(dim("Restart the harness afterwards — agents then get secret_list / secret_run."))
+	fmt.Println(dim("Restart the harness afterwards — agents then get secret_list, secret_run and secret_request."))
 	return nil
 }

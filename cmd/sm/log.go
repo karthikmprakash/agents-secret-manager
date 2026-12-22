@@ -22,22 +22,29 @@ func cmdLog(args []string) error {
 		}
 		return err
 	}
-	if *limit < 0 || fs.NArg() > 1 {
-		return fmt.Errorf("usage: sm log [--limit N] [verify]")
-	}
-	verify := false
-	if fs.NArg() == 1 {
-		if fs.Arg(0) != "verify" {
-			return fmt.Errorf("usage: sm log [--limit N] [verify]")
-		}
-		verify = true
+	action := fs.Arg(0)
+	if *limit < 0 || fs.NArg() > 1 || action != "" && action != "verify" && action != "repair" {
+		return fmt.Errorf("usage: sm log [--limit N] [verify|repair]")
 	}
 
 	dir, err := config.Dir()
 	if err != nil {
 		return err
 	}
-	if verify {
+	if action == "repair" {
+		archive, err := audit.Repair(dir)
+		if err != nil {
+			return err
+		}
+		if archive == "" {
+			fmt.Printf("%s nothing to repair %s\n", markOK(), dim("· chain intact"))
+			return nil
+		}
+		fmt.Printf("%s audit log usable again\n", markOK())
+		fmt.Println("  " + dim("the damaged original is kept at "+shortHome(archive)))
+		return nil
+	}
+	if action == "verify" {
 		n, err := audit.Verify(dir)
 		if err != nil {
 			return err

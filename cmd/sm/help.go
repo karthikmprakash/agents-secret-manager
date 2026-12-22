@@ -16,10 +16,10 @@ type commandDoc struct {
 
 var commandOrder = []string{
 	"onboard", "status", "agents",
-	"add", "import", "env", "get", "exec", "inject", "rotate",
+	"add", "import", "env", "get", "exec", "inject", "rotate", "rename", "rm", "hosts",
 	"group", "service",
 	"setup", "config", "mcp",
-	"init", "doctor", "log",
+	"init", "trust", "doctor", "log",
 	"backup", "restore",
 	"ui", "lock", "update",
 	"help", "completion", "version",
@@ -30,10 +30,10 @@ var helpGroups = []struct {
 	commands []string
 }{
 	{"getting started", []string{"onboard", "status", "agents"}},
-	{"secrets", []string{"add", "import", "env", "get", "exec", "inject", "rotate"}},
+	{"secrets", []string{"add", "import", "env", "get", "exec", "inject", "rotate", "rename", "rm", "hosts"}},
 	{"groups", []string{"group", "service"}},
 	{"agent wiring", []string{"setup", "config", "mcp"}},
-	{"project & health", []string{"init", "doctor", "log"}},
+	{"project & health", []string{"init", "trust", "doctor", "log"}},
 	{"recovery", []string{"backup", "restore"}},
 	{"local ui", []string{"ui", "lock"}},
 	{"updates", []string{"update"}},
@@ -82,6 +82,7 @@ var commandDocs = map[string]commandDoc{
 			"--config             mark plain config: stored and injected, not masked (alias: --sensitive=false)",
 			"--generate SPEC      generate instead of prompting: [profile/]length, e.g. postgres/32",
 			"--transport T        env (default), file, proxy or generated",
+			"--hosts LIST         hosts secret_request may send this to, e.g. api.stripe.com",
 			"--scope LIST         limit injection to local commands, e.g. cmd:gh,cmd:git",
 			"--ref vault://path   advanced: use an explicit vault reference",
 		},
@@ -122,12 +123,11 @@ var commandDocs = map[string]commandDoc{
 		},
 	},
 	"get": {
-		summary: "print one stored value locally (audited)",
+		summary: "print one stored value to your terminal (audited)",
 		usage:   "sm get NAME [--scope global|project]",
 		options: []string{"--scope   choose the global or project entry when both exist"},
 		examples: []string{
 			"sm get STRIPE_API_KEY",
-			"sm get STRIPE_API_KEY | pbcopy",
 		},
 	},
 	"exec": {
@@ -165,6 +165,43 @@ var commandDocs = map[string]commandDoc{
 			"sm rotate OPENAI_API_KEY",
 			"sm rotate POSTGRES_PASSWORD --generate postgres/32",
 		},
+	},
+	"rename": {
+		summary:  "rename a secret; its stored value is unchanged",
+		usage:    "sm rename OLD NEW [--scope global|project]",
+		options:  []string{"--scope   choose the global or project entry when both exist"},
+		examples: []string{"sm rename STRIPE_KEY STRIPE_SECRET_KEY"},
+	},
+	"rm": {
+		summary: "delete a secret and its stored value",
+		usage:   "sm rm NAME [--scope global|project] [--yes]",
+		options: []string{
+			"--scope   choose the global or project entry when both exist",
+			"--yes     delete without asking",
+		},
+		examples: []string{"sm rm OLD_API_KEY"},
+	},
+	"hosts": {
+		summary: "choose which hosts agents may send a secret to",
+		usage:   "sm hosts NAME [HOST...] [--clear] [--request-only]",
+		options: []string{
+			"--clear          allow no hosts",
+			"--request-only   also stop injecting it into commands",
+			"--scope          choose the global or project entry when both exist",
+		},
+		examples: []string{
+			"sm hosts STRIPE_SECRET_KEY",
+			"sm hosts STRIPE_SECRET_KEY api.stripe.com --request-only",
+		},
+	},
+	"trust": {
+		summary: "review and approve this project's manifest and .env files",
+		usage:   "sm trust [--status | --revoke]",
+		options: []string{
+			"--status   show the approval state (exit 1 when approval is needed)",
+			"--revoke   withdraw approval",
+		},
+		examples: []string{"sm trust", "sm trust --revoke"},
 	},
 	"group": {
 		summary: "move one secret into or out of a group",
@@ -235,13 +272,14 @@ var commandDocs = map[string]commandDoc{
 		},
 	},
 	"log": {
-		summary: "show the audit trail, or verify its hash chain",
-		usage:   "sm log [--limit N] [verify]",
+		summary: "show, verify or repair the audit trail",
+		usage:   "sm log [--limit N] [verify|repair]",
 		options: []string{"--limit N   show the most recent N entries (default 50)"},
 		examples: []string{
 			"sm log",
 			"sm log --limit 10",
 			"sm log verify",
+			"sm log repair",
 		},
 	},
 	"backup": {

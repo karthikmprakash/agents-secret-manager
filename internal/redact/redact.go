@@ -19,7 +19,7 @@ type pair struct {
 // Writer is an io.Writer that masks registered secret values.
 type Writer struct {
 	out   io.Writer
-	pairs []pair
+	pairs index
 	buf   []byte
 }
 
@@ -35,7 +35,67 @@ func String(s string, secrets map[string]string) string {
 	return out
 }
 
-func sortedPairs(secrets map[string]string) []pair {
+// index buckets patterns by first byte so output is not compared with every
+// pattern at every position.
+type index map[byte][]pair
+
+// minFragment avoids masking short, common lines such as "}" or "true".
+const minFragment = 8
+
+// Fragments returns the other shapes a multi-line value commonly takes: each
+// line on its own, and the whole value with escaped newlines as in JSON.
+func Fragments(value string) []string {
+	value = strings.TrimRight(value, "\r\n")
+	if !strings.Contains(value, "\n") {
+		return nil
+	}
+	unix := strings.ReplaceAll(value, "\r\n", "\n")
+	out := []string{
+		unix,
+		strings.ReplaceAll(unix, "\n", "\r\n"),
+		strings.ReplaceAll(unix, "\n", `\n`),
+		strings.ReplaceAll(unix, "\n", `\r\n`),
+	}
+	for _, line := range strings.Split(unix, "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) < minFragment || strings.HasPrefix(line, "-----") {
+			continue // PEM armor is public
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func sortedPairs(secrets map[string]string) index {
+	values := make([]string, 0, len(secrets))
+	for v := range secrets {
+		values = append(values, v)
+	}
+	sort.Slice(values, func(i, j int) bool {
+		if secrets[values[i]] != secrets[values[j]] {
+			return secrets[values[i]] < secrets[values[j]]
+		}
+		return values[i] < values[j]
+	})
+	all := make(map[string]string, len(secrets))
+	for _, v := range values {
+		all[v] = secrets[v]
+	}
+	for _, v := range values {
+		for _, f := range Fragments(v) {
+			if _, taken := all[f]; !taken {
+				all[f] = secrets[v]
+			}
+		}
+	}
+	out := index{}
+	for _, p := range flatten(all) {
+		out[p.value[0]] = append(out[p.value[0]], p)
+	}
+	return out
+}
+
+func flatten(secrets map[string]string) []pair {
 	pairs := make([]pair, 0, len(secrets))
 	for v, name := range secrets {
 		if v == "" {
@@ -79,13 +139,13 @@ func (w *Writer) Flush() error {
 
 // Leftmost, longest match. Never rescan generated markers (short secrets could
 // otherwise corrupt them). Only retain an actual partial prefix between writes.
-func replace(input string, pairs []pair, final bool) (string, int) {
+func replace(input string, pairs index, final bool) (string, int) {
 	var out strings.Builder
 	i := 0
 	for i < len(input) {
 		rest := input[i:]
 		matched := false
-		for _, p := range pairs {
+		for _, p := range pairs[rest[0]] {
 			if !final && len(rest) < len(p.value) && strings.HasPrefix(p.value, rest) {
 				return out.String(), i
 			}

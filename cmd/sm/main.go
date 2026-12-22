@@ -68,6 +68,14 @@ func main() {
 		err = cmdEnv(args)
 	case "get":
 		err = cmdGet(args)
+	case "rm":
+		err = cmdRm(args)
+	case "rename":
+		err = cmdRename(args)
+	case "hosts":
+		err = cmdHosts(args)
+	case "trust":
+		err = cmdTrust(args)
 	case "exec":
 		err = cmdExec(args)
 	case "inject":
