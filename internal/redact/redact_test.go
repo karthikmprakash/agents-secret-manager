@@ -141,3 +141,19 @@ func TestString(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestMultilineValueIsMaskedInPieces(t *testing.T) {
+	key := "-----BEGIN KEY-----\nabcdefghijkl\nmnopqrstuvwx\n-----END KEY-----"
+	secrets := map[string]string{key: "PEM"}
+	for name, in := range map[string]string{
+		"whole":   key,
+		"line":    "mnopqrstuvwx",
+		"crlf":    strings.ReplaceAll(key, "\n", "\r\n"),
+		"escaped": strings.ReplaceAll(key, "\n", `\n`),
+	} {
+		out := String("x "+in+" y", secrets)
+		if strings.Contains(out, "abcdefghijkl") || strings.Contains(out, "mnopqrstuvwx") || !strings.Contains(out, "[redacted:PEM]") {
+			t.Errorf("%s: %q", name, out)
+		}
+	}
+}

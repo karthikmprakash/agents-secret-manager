@@ -36,20 +36,24 @@ var completionFlagWords = map[string][]string{
 	"status":     {"--help"},
 	"agents":     {"--help"},
 	"init":       {"--help"},
-	"add":        {"--global", "--service", "--group", "--config", "--sensitive", "--generate", "--transport", "--scope", "--ref", "--help"},
+	"add":        {"--global", "--service", "--group", "--config", "--sensitive", "--generate", "--transport", "--scope", "--hosts", "--ref", "--help"},
 	"import":     {"--file", "--global", "--group", "--service", "--config", "--all", "--dry-run", "--help"},
 	"env":        {"--verbose", "--show-config", "--help"},
 	"get":        {"--scope", "--help"},
 	"exec":       {"--only", "--profile", "--redact", "--verbose", "--help"},
 	"inject":     {"--tpl", "--out", "--verbose", "--help"},
 	"rotate":     {"--generate", "--help"},
+	"rename":     {"--scope", "--help"},
+	"rm":         {"--scope", "--yes", "--help"},
+	"hosts":      {"--scope", "--clear", "--request-only", "--help"},
+	"trust":      {"--status", "--revoke", "--help"},
 	"group":      {"--service", "--ungroup", "--help"},
 	"service":    {"--rename", "--ungroup", "--scope", "--help"},
 	"setup":      {"--dry-run", "--agent", "--remove", "--all", "--help"},
 	"config":     {"--agent", "--help"},
 	"mcp":        {"--help"},
 	"doctor":     {"--no-history", "--depth", "--help"},
-	"log":        {"--limit", "verify", "--help"},
+	"log":        {"--limit", "verify", "repair", "--help"},
 	"backup":     {"--out", "--help"},
 	"restore":    {"--file", "--verify", "--help"},
 	"ui":         {"--port", "--no-open", "--help"},
@@ -81,6 +85,10 @@ _sm_complete() {
         env) COMPREPLY=( $(compgen -W "` + completionWords("env") + `" -- "${cur}") ) ;;
         get) COMPREPLY=( $(compgen -W "` + completionWords("get") + `" -- "${cur}") ) ;;
         update) COMPREPLY=( $(compgen -W "` + completionWords("update") + `" -- "${cur}") ) ;;
+        rename) COMPREPLY=( $(compgen -W "` + completionWords("rename") + `" -- "${cur}") ) ;;
+        rm) COMPREPLY=( $(compgen -W "` + completionWords("rm") + `" -- "${cur}") ) ;;
+        hosts) COMPREPLY=( $(compgen -W "` + completionWords("hosts") + `" -- "${cur}") ) ;;
+        trust) COMPREPLY=( $(compgen -W "` + completionWords("trust") + `" -- "${cur}") ) ;;
         rotate) COMPREPLY=( $(compgen -W "` + completionWords("rotate") + `" -- "${cur}") ) ;;
         doctor) COMPREPLY=( $(compgen -W "` + completionWords("doctor") + `" -- "${cur}") ) ;;
         setup) COMPREPLY=( $(compgen -W "` + completionWords("setup") + `" -- "${cur}") ) ;;
@@ -130,7 +138,11 @@ _sm() {
         'config:print manual MCP wiring snippets'
         'mcp:run the MCP server over stdio'
         'doctor:scan for plaintext copies of secrets'
-        'log:show or verify the audit trail'
+        'trust:approve this project'
+        'rename:rename a secret'
+        'rm:delete a secret'
+        'hosts:choose where a secret may be sent'
+        'log:show, verify or repair the audit trail'
         'backup:create an encrypted recovery archive'
         'restore:verify or restore an archive'
         'ui:open the local browser UI'
@@ -187,6 +199,18 @@ _sm() {
         service)
             _arguments '--rename[new group name]:group:' '--ungroup[remove the group]' '--scope[manifest scope]:scope:(global project)' '--help[show help]' '1:group name:'
             ;;
+        rename)
+            _arguments '--scope[manifest scope]:scope:(global project)' '1:old name:' '2:new name:' '--help[show help]'
+            ;;
+        rm)
+            _arguments '--scope[manifest scope]:scope:(global project)' '--yes[do not ask]' '1:secret name:' '--help[show help]'
+            ;;
+        hosts)
+            _arguments '--scope[manifest scope]:scope:(global project)' '--clear[allow no hosts]' '--request-only[never inject into commands]' '1:secret name:' '*:host:_hosts' '--help[show help]'
+            ;;
+        trust)
+            _arguments '--status[show approval state]' '--revoke[withdraw approval]' '--help[show help]'
+            ;;
         doctor)
             _arguments '--no-history[skip git history]' '--depth[commit depth]:count:' '--help[show help]'
             ;;
@@ -194,7 +218,7 @@ _sm() {
             _arguments '--help[show help]'
             ;;
         log)
-            _arguments '--limit[number of entries]:count:' '1:action:(verify)' '--help[show help]'
+            _arguments '--limit[number of entries]:count:' '1:action:(verify repair)' '--help[show help]'
             ;;
         backup|restore)
             _arguments '--out[new archive path]:file:_files' '--file[archive path]:file:_files' '--verify[check only]' '--help[show help]'
@@ -236,6 +260,10 @@ complete -c sm -n '__sm_no_subcommand' -a env -d 'List declared secrets'
 complete -c sm -n '__sm_no_subcommand' -a exec -d 'Run with secrets injected'
 complete -c sm -n '__sm_no_subcommand' -a inject -d 'Render a template and run'
 complete -c sm -n '__sm_no_subcommand' -a rotate -d 'Rotate a stored value'
+complete -c sm -n '__sm_no_subcommand' -a rename -d 'Rename a secret'
+complete -c sm -n '__sm_no_subcommand' -a rm -d 'Delete a secret'
+complete -c sm -n '__sm_no_subcommand' -a hosts -d 'Choose where a secret may be sent'
+complete -c sm -n '__sm_no_subcommand' -a trust -d 'Approve this project'
 complete -c sm -n '__sm_no_subcommand' -a group -d 'Group one secret'
 complete -c sm -n '__sm_no_subcommand' -a service -d 'Rename or ungroup a group'
 complete -c sm -n '__sm_no_subcommand' -a setup -d 'Wire detected harnesses'
@@ -274,6 +302,12 @@ complete -c sm -n '__fish_seen_subcommand_from env' -l verbose -d 'Show vault re
 complete -c sm -n '__fish_seen_subcommand_from env' -l show-config -d 'Show plain config values'
 complete -c sm -n '__fish_seen_subcommand_from get' -l scope -r -d 'global or project'
 complete -c sm -n '__fish_seen_subcommand_from update' -l json -d 'Print JSON'
+complete -c sm -n '__fish_seen_subcommand_from rename rm hosts' -l scope -r -d 'global or project'
+complete -c sm -n '__fish_seen_subcommand_from rm' -l yes -d 'Delete without asking'
+complete -c sm -n '__fish_seen_subcommand_from hosts' -l clear -d 'Allow no hosts'
+complete -c sm -n '__fish_seen_subcommand_from hosts' -l request-only -d 'Never inject into commands'
+complete -c sm -n '__fish_seen_subcommand_from trust' -l status -d 'Show approval state'
+complete -c sm -n '__fish_seen_subcommand_from trust' -l revoke -d 'Withdraw approval'
 complete -c sm -n '__fish_seen_subcommand_from rotate' -l generate -r -d 'Generate the new value'
 complete -c sm -n '__fish_seen_subcommand_from doctor' -l no-history -d 'Skip git history'
 complete -c sm -n '__fish_seen_subcommand_from doctor' -l depth -r -d 'Commit depth'
@@ -285,7 +319,7 @@ complete -c sm -n '__fish_seen_subcommand_from setup' -l dry-run -d 'Show what w
 complete -c sm -n '__fish_seen_subcommand_from setup' -l agent -r -d 'Wire one harness'
 complete -c sm -n '__fish_seen_subcommand_from config' -l agent -r -d 'Print one harness snippet'
 complete -c sm -n '__fish_seen_subcommand_from log' -l limit -r -d 'Number of entries'
-complete -c sm -n '__fish_seen_subcommand_from log' -a verify -d 'Verify the hash chain'
+complete -c sm -n '__fish_seen_subcommand_from log' -a 'verify repair' -d 'Check or repair the log'
 complete -c sm -n '__fish_seen_subcommand_from backup' -l out -r -F -d 'Archive path'
 complete -c sm -n '__fish_seen_subcommand_from restore' -l file -r -F -d 'Archive path'
 complete -c sm -n '__fish_seen_subcommand_from restore' -l verify -d 'Check only'

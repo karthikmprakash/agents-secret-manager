@@ -9,6 +9,7 @@ import (
 	"github.com/karthikmprakash/agents-secret-manager/internal/keys"
 	"github.com/karthikmprakash/agents-secret-manager/internal/manifest"
 	"github.com/karthikmprakash/agents-secret-manager/internal/secrets"
+	"github.com/karthikmprakash/agents-secret-manager/internal/trust"
 )
 
 func cmdInit(args []string) error {
@@ -32,10 +33,25 @@ func cmdInit(args []string) error {
 	if _, err := os.Stat(mp); err == nil {
 		fmt.Printf("  %s manifest already exists %s\n", markOK(), dim("· "+shortHome(mp)))
 	} else {
+		before, err := trust.Files(cwd)
+		if err != nil {
+			return err
+		}
 		if err := os.WriteFile(mp, []byte(manifest.Template(filepath.Base(cwd))), 0o644); err != nil {
 			return err
 		}
 		fmt.Printf("  %s created manifest %s\n", markOK(), dim("· "+shortHome(mp)))
+		// sm wrote the only project file, so there is nothing to review.
+		// Existing .env files still need `sm trust`.
+		if len(before) == 0 {
+			hash, err := trust.Snapshot(cwd)
+			if err != nil {
+				return err
+			}
+			if err := trust.Approve(cwd, hash); err != nil {
+				return err
+			}
+		}
 	}
 
 	added, err := ensureGitignore(cwd)

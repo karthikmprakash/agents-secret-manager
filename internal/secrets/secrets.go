@@ -15,7 +15,9 @@ import (
 	"github.com/karthikmprakash/agents-secret-manager/internal/keys"
 	"github.com/karthikmprakash/agents-secret-manager/internal/manifest"
 	"github.com/karthikmprakash/agents-secret-manager/internal/safeio"
+	"github.com/karthikmprakash/agents-secret-manager/internal/session"
 	"github.com/karthikmprakash/agents-secret-manager/internal/store/vaultfile"
+	"github.com/karthikmprakash/agents-secret-manager/internal/trust"
 )
 
 // Initialize is explicit: opening the UI must not create or replace an identity.
@@ -95,17 +97,15 @@ func AddBatch(target string, inputs []Input, importing bool) error {
 	if err != nil {
 		return err
 	}
-	id, err := keys.Get()
+	v, err := session.OpenVault()
 	if err != nil {
 		return err
 	}
-	vp, err := keys.VaultPath()
-	if err != nil {
-		return err
-	}
-	v, err := vaultfile.Open(vp, id)
-	if err != nil {
-		return err
+	claimed := map[string]string{} // vault path → declared entry
+	for name, s := range current.Secrets {
+		if r, err := manifest.ParseRef(s.Ref); err == nil {
+			claimed[r.Path] = name
+		}
 	}
 	additions := map[string]manifest.Secret{}
 	paths := map[string]string{}
@@ -128,7 +128,7 @@ func AddBatch(target string, inputs []Input, importing bool) error {
 				return fmt.Errorf("duplicate secret name %s", in.Name)
 			}
 			if s.Ref == "" {
-				s.Ref = manifest.DefaultRef(target, in.Name)
+				s.Ref = freeRef(manifest.DefaultRef(target, in.Name), claimed)
 			}
 			if s.Transport == "" {
 				s.Transport = manifest.TransportEnv
@@ -176,12 +176,37 @@ func AddBatch(target string, inputs []Input, importing bool) error {
 		written = append(written, path)
 	}
 	if len(additions) > 0 {
+		keep := preserve(target)
 		if err := manifest.AppendSecrets(target, additions); err != nil {
 			rollback()
 			return err
 		}
+		return keep()
 	}
 	return nil
+}
+
+// preserve carries an existing project approval across sm's own edit.
+func preserve(target string) func() error {
+	if global, err := manifest.GlobalPath(); err == nil && target == global {
+		return func() error { return nil }
+	}
+	return trust.Preserve(filepath.Dir(target))
+}
+
+// freeRef avoids a default path that a renamed entry still uses.
+func freeRef(ref string, claimed map[string]string) string {
+	candidate := ref
+	for i := 2; ; i++ {
+		r, err := manifest.ParseRef(candidate)
+		if err != nil {
+			return ref
+		}
+		if _, taken := claimed[r.Path]; !taken {
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s-%d", ref, i)
+	}
 }
 
 func inputsNames(inputs []Input) []string {
@@ -219,7 +244,11 @@ func SetService(target, name, service string) error {
 	if err := record(dir, "group", []string{name}); err != nil {
 		return err
 	}
-	return manifest.SetService(target, name, service)
+	keep := preserve(target)
+	if err := manifest.SetService(target, name, service); err != nil {
+		return err
+	}
+	return keep()
 }
 
 // MoveService changes only the selected labels. Expected source labels prevent
@@ -261,10 +290,11 @@ func MoveService(target, from, to string, names []string) ([]string, error) {
 	if err := record(dir, "group", names); err != nil {
 		return nil, err
 	}
+	keep := preserve(target)
 	if err := manifest.SetServices(target, changes); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return names, keep()
 }
 
 // Rotate updates only the declared path; it does not rotate a provider's key.
@@ -289,15 +319,7 @@ func Rotate(cwd, name, value string) error {
 	if !ok {
 		return fmt.Errorf("secret %s is not declared", name)
 	}
-	id, err := keys.Get()
-	if err != nil {
-		return err
-	}
-	vp, err := keys.VaultPath()
-	if err != nil {
-		return err
-	}
-	v, err := vaultfile.Open(vp, id)
+	v, err := session.OpenVault()
 	if err != nil {
 		return err
 	}
@@ -306,6 +328,148 @@ func Rotate(cwd, name, value string) error {
 		return err
 	}
 	return v.Set(r.Path, value)
+}
+
+// lockMutations serializes changes across cooperating sm processes.
+func lockMutations() (dir string, unlock func(), err error) {
+	dir, err = config.Dir()
+	if err != nil {
+		return "", nil, err
+	}
+	unlock, err = safeio.Lock(filepath.Join(dir, "mutation.lock"))
+	return dir, unlock, err
+}
+
+// Remove deletes a declaration and, when nothing else known to sm uses it, the
+// stored value. kept explains why a value was left in the vault.
+func Remove(target, name string) (kept string, err error) {
+	dir, unlock, err := lockMutations()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	current, err := manifest.Load(target)
+	if err != nil {
+		return "", err
+	}
+	s, ok := current.Secrets[name]
+	if !ok {
+		return "", fmt.Errorf("%s is not declared in %s", name, target)
+	}
+	ref, err := manifest.ParseRef(s.Ref)
+	if err != nil {
+		return "", err
+	}
+	kept, err = usedElsewhere(target, name, ref.Path)
+	if err != nil {
+		return "", err
+	}
+	// Open first: a locked vault must not leave a half-finished removal.
+	v, err := session.OpenVault()
+	if err != nil {
+		return "", err
+	}
+	if err := record(dir, "remove", []string{name}); err != nil {
+		return "", err
+	}
+	keep := preserve(target)
+	if err := manifest.RemoveSecret(target, name); err != nil {
+		return "", err
+	}
+	if kept == "" {
+		if err := v.Delete(ref.Path); err != nil {
+			return "", fmt.Errorf("%s is no longer declared, but its value could not be deleted: %w", name, err)
+		}
+	}
+	return kept, keep()
+}
+
+// usedElsewhere names another declaration of path, or returns "".
+func usedElsewhere(target, name, path string) (string, error) {
+	global, err := manifest.GlobalPath()
+	if err != nil {
+		return "", err
+	}
+	if target != global {
+		own, _ := manifest.ParseRef(manifest.DefaultRef(target, "x"))
+		if !strings.HasPrefix(path, strings.TrimSuffix(own.Path, "x")) {
+			return "it belongs outside this project", nil
+		}
+	}
+	manifests := []string{target, global}
+	projects, err := trust.Projects()
+	if err != nil {
+		return "", err
+	}
+	for _, p := range projects {
+		manifests = append(manifests, filepath.Join(p, ".agentsecrets.toml"))
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		if p, ok := manifest.FindProject(cwd); ok {
+			manifests = append(manifests, p)
+		}
+	}
+	for _, file := range manifests {
+		if _, err := os.Stat(file); os.IsNotExist(err) {
+			continue
+		}
+		m, err := manifest.Load(file)
+		if err != nil {
+			return "a manifest that may use it could not be read: " + file, nil
+		}
+		for other, s := range m.Secrets {
+			if sameFile(file, target) && other == name {
+				continue
+			}
+			if r, err := manifest.ParseRef(s.Ref); err == nil && r.Path == path {
+				return fmt.Sprintf("%s in %s still uses it", other, file), nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func sameFile(a, b string) bool {
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
+}
+
+// Rename changes an entry's name. The stored value and its reference stay put.
+func Rename(target, from, to string) error {
+	if !manifest.ValidName(to) {
+		return fmt.Errorf("invalid secret name; use letters, digits and underscore")
+	}
+	dir, unlock, err := lockMutations()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := record(dir, "rename", []string{from, to}); err != nil {
+		return err
+	}
+	keep := preserve(target)
+	if err := manifest.RenameSecret(target, from, to); err != nil {
+		return err
+	}
+	return keep()
+}
+
+// SetHosts replaces the hosts an entry may be sent to.
+func SetHosts(target, name string, hosts []string, proxyOnly bool) error {
+	dir, unlock, err := lockMutations()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := record(dir, "hosts", []string{name}); err != nil {
+		return err
+	}
+	keep := preserve(target)
+	if err := manifest.SetHosts(target, name, hosts, proxyOnly); err != nil {
+		return err
+	}
+	return keep()
 }
 
 // Audit records mutation intent before performing it (not proof of success).

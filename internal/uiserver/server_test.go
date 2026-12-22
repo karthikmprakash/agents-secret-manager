@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -43,7 +42,7 @@ func newTestServer(t *testing.T) (*Server, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, u.Host, u.Query().Get("token")
+	return s, u.Host, s.token
 }
 
 func do(t *testing.T, method, url, token string, body string) (int, []byte) {
@@ -80,9 +79,10 @@ func TestAuthRequired(t *testing.T) {
 	if code != http.StatusUnauthorized {
 		t.Errorf("code = %d, want 401", code)
 	}
-	code, _ = do(t, "GET", sURL(host, "/"), "", "")
-	if code != http.StatusUnauthorized {
-		t.Errorf("index without token = %d, want 401", code)
+	// The page itself is static; it must not hand out anything.
+	code, body := do(t, "GET", sURL(host, "/"), "", "")
+	if code != http.StatusOK || strings.Contains(string(body), "/* app.") {
+		t.Errorf("index = %d, or assets were not inlined", code)
 	}
 }
 
@@ -384,7 +384,7 @@ func TestAgentsEndpoint(t *testing.T) {
 	}
 }
 
-func TestInitializeAndCookieRefresh(t *testing.T) {
+func TestInitializeAndOneTimeLink(t *testing.T) {
 	s, host, token := newTestServer(t)
 	code, body := do(t, "GET", sURL(host, "/api/state"), token, "")
 	if code != 200 {
@@ -398,32 +398,71 @@ func TestInitializeAndCookieRefresh(t *testing.T) {
 	if code, body := do(t, "POST", sURL(host, "/api/initialize"), token, "{}"); code != 200 {
 		t.Fatal(string(body))
 	}
-	jar, _ := cookiejar.New(nil)
-	client := &http.Client{Jar: jar}
-	res, err := client.Get(s.URL)
+	u, _ := url.Parse(s.URL)
+	link := u.Query().Get("token")
+	if link == token {
+		t.Fatal("startup link contains the session token")
+	}
+	if code, _ := do(t, "GET", sURL(host, "/api/state"), link, ""); code != 401 {
+		t.Fatal("startup token works as a session")
+	}
+	res, err := http.Get(s.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	res, err = client.Get(sURL(host, "/api/state"))
+	if len(res.Cookies()) != 0 {
+		t.Fatal("cookies are shared with every port on this host")
+	}
+	if code, _ := do(t, "POST", sURL(host, "/api/session"), "", `{"token":"wrong"}`); code != 401 {
+		t.Fatal("wrong startup token accepted")
+	}
+	exchange := `{"token":"` + link + `"}`
+	code, body = do(t, "POST", sURL(host, "/api/session"), "", exchange)
+	var got struct{ Session string }
+	if err := json.Unmarshal(body, &got); err != nil || code != 200 || got.Session != token {
+		t.Fatalf("exchange failed: %d", code)
+	}
+	if code, _ := do(t, "POST", sURL(host, "/api/session"), "", exchange); code != 401 {
+		t.Fatal("startup link worked twice")
+	}
+	code, body = do(t, "GET", sURL(host, "/api/state"), got.Session, "")
+	if err := json.Unmarshal(body, &state); err != nil || code != 200 || !state.Initialized {
+		t.Fatal("vault not ready")
+	}
+	// A cookie, wherever it came from, authorizes nothing.
+	req, _ := http.NewRequest("GET", sURL(host, "/api/state"), nil)
+	req.AddCookie(&http.Cookie{Name: "sm_session", Value: token})
+	res, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		t.Fatal("refresh lost authentication")
+	res.Body.Close()
+	if res.StatusCode != 401 {
+		t.Fatal("cookie accepted")
 	}
-	if err := json.NewDecoder(res.Body).Decode(&state); err != nil {
-		t.Fatal(err)
+}
+
+func TestRemoveAndRename(t *testing.T) {
+	_, host, token := newTestServer(t)
+	if code, body := do(t, "POST", sURL(host, "/api/add"), token, `{"name":"OLD","value":"value-to-delete"}`); code != 200 {
+		t.Fatal(string(body))
 	}
-	if !state.Initialized {
-		t.Fatal("vault not ready")
+	if code, body := do(t, "POST", sURL(host, "/api/rename"), token, `{"name":"OLD","newName":"NEW","scope":"global"}`); code != 200 {
+		t.Fatal(string(body))
 	}
-	u, _ := url.Parse(s.URL)
-	for _, c := range jar.Cookies(u) {
-		if c.Value == "" {
-			t.Fatal("session missing")
-		}
+	code, body := do(t, "POST", sURL(host, "/api/reveal"), token, `{"name":"NEW"}`)
+	if code != 200 || !strings.Contains(string(body), "value-to-delete") {
+		t.Fatal("rename lost the value")
+	}
+	if code, body := do(t, "POST", sURL(host, "/api/remove"), token, `{"name":"NEW","scope":"global"}`); code != 200 {
+		t.Fatal(string(body))
+	}
+	if code, _ := do(t, "POST", sURL(host, "/api/reveal"), token, `{"name":"NEW"}`); code != 404 {
+		t.Fatal("removed entry still revealed")
+	}
+	if code, _ := do(t, "POST", sURL(host, "/api/remove"), "", `{"name":"NEW","scope":"global"}`); code != 401 {
+		t.Fatal("remove without a session")
 	}
 }
 

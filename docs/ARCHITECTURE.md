@@ -26,8 +26,8 @@
 | Entry point | Package | Notes |
 | --- | --- | --- |
 | CLI | `cmd/sm` | One file per command; `main.go` is the dispatch and usage text |
-| MCP | `internal/mcpserver` | stdio transport; two tools, no value-returning tool |
-| Web UI | `internal/uiserver` | loopback only, capability token + HttpOnly cookie, strict CSP, embedded HTML |
+| MCP | `internal/mcpserver` | stdio transport; three tools, no value-returning tool |
+| Web UI | `internal/uiserver` | loopback only, one-time link exchanged for a bearer token, no cookies, strict CSP, embedded page |
 | Mac app | `macapp/` | WKWebView shell around `sm ui`; ad-hoc signed dev build |
 
 ## Desktop shells
@@ -48,13 +48,26 @@ All writes go through shared, validated services so CLI and UI behave the same:
 
 - `internal/secrets.AddBatch` — validates every input, writes vault values first,
   rolls back on failure, then appends manifest entries (`manifest.AppendSecrets`).
-- `internal/secrets.Rotate` / `SetService` — operate on an existing entry.
+- `internal/secrets.Rotate`, `SetService`, `SetHosts`, `Rename`, `Remove` — operate
+  on an existing entry. `Remove` keeps a value another known manifest still uses.
+- `internal/trust.Preserve` — carries an existing project approval across sm's own
+  edits. It never approves a project that was not already approved.
 - `internal/manifest` — schema + in-place edits that preserve comments and
   formatting, with a parse-and-validate step before writing.
 - `internal/safeio` — atomic writes (temp file + rename + fsync) and lock files.
 
 Runtime artifacts live under `~/.config/sm/` (or `SM_CONFIG_DIR` in tests):
 `vault.age`, `manifest.toml`, `audit.jsonl`, plus lock files.
+
+## From directory to values
+
+`internal/session` is the one path from a directory to usable values: load the
+manifests, check that the project files are approved (`internal/trust`), then open
+the vault. Approval is a SHA-256 over the exact contents of `.agentsecrets.toml`
+and `.env*`, stored in `~/.config/sm/trust.json`.
+
+`Loaded.Merged` also stops a project from weakening a value it does not own: it
+cannot mark it non-sensitive, change its hosts or make it injectable again.
 
 ## Resolution (`sm exec`, `sm mcp`)
 
@@ -83,6 +96,9 @@ set. Precedence, lowest to highest:
 - Selection: `names`, `service`, or all env-deliverable secrets.
 - Output is bounded (100 KB) and passed through the redactor before returning.
 - Cancellation kills the process group; `timeout_seconds` is bounded.
+- `secret_request` (`internal/request`) sends the HTTPS request inside sm. The host
+  is checked before a value is read, redirects are not followed, and the response
+  is bounded and redacted.
 - There is deliberately no `secret_get`: values never appear as tool results.
 
 ## Manifests
@@ -126,7 +142,8 @@ provides the same shapes for manual wiring (`sm config`, UI **Manual setup**).
 5. Writes are locked, atomic and validated; edits preserve unrelated content.
 6. Redaction covers exact registered *sensitive* values in captured output only.
 7. Test overrides (`SM_CONFIG_DIR`, `SM_IDENTITY`) never ship in agent configs.
-8. Parsing, review, recovery, and UI assets are local-only: no model API,
+8. Project files have no effect on a run until their exact contents are approved.
+9. Parsing, review, recovery, and UI assets are local-only: no model API,
    telemetry, cloud account, or remote storage. User-invoked child commands may
    contact their providers; sm does not sandbox those commands.
 

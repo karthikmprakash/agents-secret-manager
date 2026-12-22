@@ -7,6 +7,47 @@ the `0.x` series.
 
 ## [Unreleased]
 
+Project approval, host-bound requests, and fixes from a security review.
+
+### Breaking
+
+- `sm exec`, `sm inject` and the MCP tools stop until you approve a project's
+  `.agentsecrets.toml` and `.env*` files with `sm trust`. CI needs
+  `SM_TRUST_PROJECT=1` alongside `SM_IDENTITY`.
+- `sm get` prints only to a terminal. Scripts that piped it should use `sm exec`.
+- `.env` files can no longer set variables that make programs load code, such as
+  `PATH`, `BASH_ENV`, `NODE_OPTIONS`, `LD_*` and `DYLD_*`. sm warns when it drops one.
+
+### Added
+
+- `secret_request` MCP tool: sm sends an HTTPS request itself, only to hosts you
+  allowed for that secret. `sm hosts` and `sm add --hosts` manage them;
+  `--request-only` keeps the secret out of commands entirely.
+- `sm rm` and `sm rename`, also in the UI. Values that another known manifest uses
+  are kept.
+- `sm trust` and `sm log repair`.
+- Releases run the tests first and carry signed build provenance. CI runs
+  `govulncheck`, and actions are pinned to commits.
+
+### Fixed
+
+- **Security:** a repository could mark a global secret as non-sensitive and so
+  have it returned unmasked to the agent.
+- **Security:** the UI session cookie was sent to every other port on 127.0.0.1, so
+  any local web server you opened could take over the UI. Cookies are gone, and the
+  startup link works once.
+- **Security:** one line of a multi-line value, such as a private key, was not
+  masked, and `sm doctor` missed copies of such values.
+- **Security:** a plaintext override of an aliased secret was not masked.
+- **Security:** `sm inject` left its plaintext file behind when the terminal closed.
+- **Security:** builds use Go 1.27.5, which fixes six standard library
+  vulnerabilities in code sm uses.
+- One missing secret no longer blocks commands that do not ask for it.
+- A half-written audit line no longer blocks every command for good.
+- `sm ui` opens the browser on Linux.
+- Removing a harness in the Mac app asks for confirmation instead of silently doing
+  nothing.
+
 ## [0.5.6] - 2026-10-20
 
 Group headers carry one disclosure instead of a repeated button.

@@ -40,6 +40,13 @@ def fixture(seeded):
     return url, workdir
 
 
+def session_headers(page):
+    """Headers for direct API calls; the startup link itself works only once."""
+    token = page.evaluate("sessionStorage.getItem('sm-session')")
+    assert token, "The page did not sign in"
+    return {"Authorization": f"Bearer {token}"}
+
+
 def import_text(page, text):
     page.locator("#importBtn").click()
     page.locator("#pasteData").fill(text)
@@ -72,7 +79,10 @@ def run():
             target.on("request", lambda request: external_requests.append("external") if urlsplit(request.url).scheme in ("http", "https") and urlsplit(request.url).hostname != "127.0.0.1" else None)
         watch(page)
         page.goto(seeded, wait_until="networkidle")
-        page.request.post(seeded.split("?")[0] + "api/add", data={
+        home = seeded.split("?")[0]
+        headers = session_headers(page)
+        assert not context.cookies(), "Cookies reach every port on this host"
+        page.request.post(home + "api/add", headers=headers, data={
             "name": "DEMO_CONFIG_URL",
             "value": "https://demo.example.org",
             "sensitive": False,
@@ -151,7 +161,7 @@ def run():
             'transport = "env"\n'
             'service = "personal"\n'
         )
-        page.request.post(seeded.split("?")[0] + "api/add", data={
+        page.request.post(home + "api/add", headers=headers, data={
             "name": "PROJECT_MEMBER",
             "value": "dummy-project-value",
             "scope": "project",
@@ -166,6 +176,22 @@ def run():
         expect(multi.get_by_role("button", name="Manage global group")).to_be_visible()
         expect(multi.get_by_role("button", name="Manage project group")).to_be_visible()
         multi.locator(".group-actions summary").click()
+
+        # Rename and delete use an in-page dialog, which desktop shells show too.
+        page.locator(".secret", has_text="SECOND_AWS_KEY").locator(".row-menu > summary").click()
+        page.locator(".secret", has_text="SECOND_AWS_KEY").get_by_role("button", name="Rename").click()
+        page.locator("dialog.ask input").fill("RENAMED_AWS_KEY")
+        page.locator("dialog.ask").get_by_role("button", name="Rename").click()
+        renamed = page.locator(".secret", has_text="RENAMED_AWS_KEY")
+        expect(renamed).to_be_visible()
+        renamed.locator(".row-menu > summary").click()
+        renamed.get_by_role("button", name="Delete").click()
+        page.locator("dialog.ask").get_by_role("button", name="Cancel").click()
+        expect(renamed).to_be_visible()
+        renamed.locator(".row-menu > summary").click()
+        renamed.get_by_role("button", name="Delete").click()
+        page.locator("dialog.ask").get_by_role("button", name="Delete").click()
+        expect(renamed).to_have_count(0)
 
         # Export and verify locally. Only encrypted bytes leave the HTTP response.
         page.locator('[data-view="recovery"]').click()
@@ -205,7 +231,9 @@ def run():
             for width, height in ((1440, 960), (1040, 720), (390, 844)):
                 test_page = browser.new_page(viewport={"width": width, "height": height}, color_scheme=scheme)
                 watch(test_page)
-                test_page.goto(seeded, wait_until="networkidle")
+                test_page.add_init_script(
+                    "sessionStorage.setItem('sm-session', %s)" % json.dumps(headers["Authorization"].split()[1]))
+                test_page.goto(home, wait_until="networkidle")
                 import_text(test_page, '{"modal":{"tokenId":"dummy-token-id","profile":"sandbox"}}')
                 expect(test_page.locator(".review-entry")).to_have_count(2)
                 geometry = test_page.evaluate("""() => ({

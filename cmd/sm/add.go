@@ -12,6 +12,7 @@ import (
 
 	"github.com/karthikmprakash/agents-secret-manager/internal/generate"
 	"github.com/karthikmprakash/agents-secret-manager/internal/manifest"
+	"github.com/karthikmprakash/agents-secret-manager/internal/request"
 	"github.com/karthikmprakash/agents-secret-manager/internal/secrets"
 )
 
@@ -21,6 +22,7 @@ func cmdAdd(args []string) error {
 	transportFlag := fs.String("transport", manifest.TransportEnv, "delivery transport: env, file, proxy or generated")
 	generateFlag := fs.String("generate", "", "generate the value instead of prompting: [profile/]length, e.g. postgres/32")
 	scopeFlag := fs.String("scope", "", "comma-separated local scopes (e.g. cmd:gh,cmd:git)")
+	hostsFlag := fs.String("hosts", "", "comma-separated hosts secret_request may send this to, e.g. api.stripe.com")
 	globalFlag := fs.Bool("global", false, "declare in the global manifest (~/.config/sm/manifest.toml) instead of the project")
 	serviceFlag := fs.String("service", "", "group this entry under a service name, e.g. stripe")
 	groupFlag := fs.String("group", "", "alias for --service")
@@ -92,7 +94,7 @@ func cmdAdd(args []string) error {
 	}
 
 	secret := manifest.Secret{
-		Ref:       ref,
+		Ref:       *refFlag, // empty: the shared mutation picks a free default
 		Transport: *transportFlag,
 		Generate:  *generateFlag,
 		Service:   service,
@@ -105,6 +107,13 @@ func cmdAdd(args []string) error {
 		if s = strings.TrimSpace(s); s != "" {
 			secret.Scope = append(secret.Scope, s)
 		}
+	}
+
+	for _, h := range splitNames(*hostsFlag) {
+		if !request.ValidHost(h) {
+			return fmt.Errorf("invalid host %q; use an exact lowercase host such as api.stripe.com", h)
+		}
+		secret.Hosts = append(secret.Hosts, h)
 	}
 
 	var value string
@@ -127,6 +136,9 @@ func cmdAdd(args []string) error {
 		return err
 	}
 
+	if m, err := manifest.Load(targetPath); err == nil {
+		ref = m.Secrets[name].Ref // may differ from the default when a renamed entry holds it
+	}
 	details := []string{"transport " + secret.Transport}
 	if secret.Service != "" {
 		details = append(details, "group "+secret.Service)

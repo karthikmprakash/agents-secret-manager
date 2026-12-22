@@ -12,11 +12,10 @@ import (
 
 	"github.com/karthikmprakash/agents-secret-manager/internal/audit"
 	"github.com/karthikmprakash/agents-secret-manager/internal/config"
-	"github.com/karthikmprakash/agents-secret-manager/internal/keys"
 	"github.com/karthikmprakash/agents-secret-manager/internal/manifest"
 	"github.com/karthikmprakash/agents-secret-manager/internal/redact"
 	"github.com/karthikmprakash/agents-secret-manager/internal/runner"
-	"github.com/karthikmprakash/agents-secret-manager/internal/store/vaultfile"
+	"github.com/karthikmprakash/agents-secret-manager/internal/session"
 	"github.com/karthikmprakash/agents-secret-manager/internal/tpl"
 )
 
@@ -41,21 +40,17 @@ func cmdInject(args []string) (retErr error) {
 	if err != nil {
 		return err
 	}
-	loaded, err := manifest.LoadLayers(cwd)
+	project, err := session.Load(cwd)
 	if err != nil {
 		return err
 	}
+	if err := requireTrust(project); err != nil {
+		return err
+	}
+	loaded := project.Loaded
 	merged := loaded.Merged()
 
-	identity, err := keys.Get()
-	if err != nil {
-		return err
-	}
-	vaultPath, err := keys.VaultPath()
-	if err != nil {
-		return err
-	}
-	v, err := vaultfile.Open(vaultPath, identity)
+	v, err := session.OpenVault()
 	if err != nil {
 		return err
 	}
@@ -119,6 +114,9 @@ func cmdInject(args []string) (retErr error) {
 		return fmt.Errorf("append audit log: %w", err)
 	}
 
+	// From here a closed terminal or pipe must still remove the file.
+	signals := runner.Catch()
+	defer signals.Stop()
 	cleanup, err := tpl.Materialize(*outPath, []byte(rendered))
 	if err != nil {
 		return err
@@ -141,7 +139,7 @@ func cmdInject(args []string) (retErr error) {
 	child.Stdout = out
 	child.Stderr = errW
 
-	runErr := runner.Run(child)
+	runErr := signals.Run(child)
 	if ferr := out.Flush(); ferr != nil && runErr == nil {
 		runErr = ferr
 	}

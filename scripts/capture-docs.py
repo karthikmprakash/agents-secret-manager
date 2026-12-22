@@ -25,7 +25,10 @@ def capture(url):
             )
             page = context.new_page()
             page.goto(url, wait_until="networkidle")
-            assert page.request.post(url.split("?")[0] + "api/initialize", data={}).ok
+            home = url.split("?")[0]
+            token = page.evaluate("sessionStorage.getItem('sm-session')")
+            headers = {"Authorization": f"Bearer {token}"}
+            assert page.request.post(home + "api/initialize", headers=headers, data={}).ok
             entries = [
                 ("R2_ACCESS_KEY_ID", "demo-access-key-not-real", "cloudflare", True),
                 ("R2_SECRET_ACCESS_KEY", "demo-secret-key-not-real", "cloudflare", True),
@@ -36,7 +39,7 @@ def capture(url):
                 ("STRIPE_BASE_URL", "https://api.stripe.com", "stripe", False),
             ]
             for name, value, service, sensitive in entries:
-                response = page.request.post(url.split("?")[0] + "api/add", data={
+                response = page.request.post(home + "api/add", headers=headers, data={
                     "name": name, "value": value, "service": service,
                     "sensitive": sensitive, "scope": "global",
                 })
@@ -44,7 +47,7 @@ def capture(url):
 
             for scheme in ("light", "dark"):
                 page.emulate_media(color_scheme=scheme)
-                page.goto(url, wait_until="networkidle")
+                page.goto(home, wait_until="networkidle")
                 expect(page.locator(".secret-name")).to_have_count(len(entries))
                 # Omit the fixture's random temporary path, not app content.
                 page.add_style_tag(content=".rail-foot .path { visibility: hidden; }")

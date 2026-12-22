@@ -7,8 +7,8 @@
 **One local vault. Every coding harness. No secret values in model context.**
 
 `sm` stores credentials once on your Mac and lets AI coding agents use them
-without ever returning the values to the model. Agents get `secret_list` and
-`secret_run`; there is deliberately no `secret_get`.
+without ever returning the values to the model. Agents get `secret_list`,
+`secret_run` and `secret_request`; there is deliberately no `secret_get`.
 
 [![CI](https://github.com/karthikmprakash/agents-secret-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/karthikmprakash/agents-secret-manager/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/karthikmprakash/agents-secret-manager?display_name=tag)](https://github.com/karthikmprakash/agents-secret-manager/releases/latest)
@@ -36,12 +36,13 @@ spread copies around, and every coding harness needs its own MCP wiring.
 ## The solution
 
 `sm` keeps credentials in one age-encrypted local vault, exposes only
-command-running MCP tools, and connects the harnesses it detects. No account, no
+MCP tools that use values without returning them, and connects the harnesses it detects. No account, no
 cloud sync, no telemetry, no model calls.
 
 - **One vault, every folder.** Global secrets plus per-project reference
   manifests; repositories never contain values.
-- **Access without exposure.** Values are injected into a child process.
+- **Access without exposure.** Values are injected into a child process, or sent
+  by `sm` itself to an HTTPS host you allowed.
   Captured output is redacted; the model only sees names and results.
 - **Works with your agents.** Automatic wiring for nine harnesses, plus
   copy-paste snippets for anything else.
@@ -78,6 +79,8 @@ curl -LO https://github.com/karthikmprakash/agents-secret-manager/releases/lates
 curl -LO https://github.com/karthikmprakash/agents-secret-manager/releases/latest/download/sm-desktop-linux-amd64
 curl -LO https://github.com/karthikmprakash/agents-secret-manager/releases/latest/download/SHA256SUMS
 shasum -a 256 -c SHA256SUMS --ignore-missing
+# optional: prove the file was built by this repository's release workflow (releases after 0.5.6)
+gh attestation verify sm-linux-amd64 --repo karthikmprakash/agents-secret-manager
 chmod +x sm-linux-amd64 sm-desktop-linux-amd64
 mkdir -p ~/.local/bin
 mv sm-linux-amd64 ~/.local/bin/sm
@@ -108,7 +111,7 @@ Then run the one-time setup:
 
 ```sh
 sm onboard        # vault, secrets, detected agent wiring
-sm ui             # local UI (loopback, random per-run token)
+sm ui             # local UI (loopback, one-time sign-in link)
 ```
 
 `sm onboard --yes` is non-interactive. `sm setup --dry-run` previews changes
@@ -155,6 +158,19 @@ and only its output returns. Children receive plaintext — see
 | --- | --- |
 | `secret_list` | Names, group, transport, present/missing — **never values** |
 | `secret_run` | Exit code plus captured output; values are injected, not returned |
+| `secret_request` | HTTP status and redacted body; `sm` sends the request, so no command sees the value |
+
+For a plain API call, `secret_request` is the safer tool. Allow a host once, in
+your own terminal, and the credential can only go there:
+
+```sh
+sm hosts STRIPE_SECRET_KEY api.stripe.com                  # allow a host
+sm hosts STRIPE_SECRET_KEY api.stripe.com --request-only   # and never inject it into commands
+```
+
+```jsonc
+{ "url": "https://api.stripe.com/v1/charges", "username": "{{sm:STRIPE_SECRET_KEY}}" }
+```
 
 Omitting `names` and `service` injects every env-deliverable secret. That is
 cooperative least privilege, not authorization. `sm` is not a sandbox.
@@ -163,6 +179,20 @@ The MCP surface never returns values. The **local** UI and CLI can: config
 values are visible by default in the UI and with `sm env --show-config`, and a
 sensitive value can be revealed in the UI for 20 seconds or printed with
 `sm get NAME`. Both paths write a `reveal` entry to the audit log.
+
+### Project approval
+
+A repository's `.agentsecrets.toml` and `.env*` files decide which values are
+used and where a command sends them, so `sm` uses
+neither until you have approved their exact contents.
+
+```sh
+sm trust            # show what the files do, then approve
+sm trust --revoke
+```
+
+`sm` asks again whenever the files change, except for its own edits. For CI, set
+`SM_TRUST_PROJECT=1` together with `SM_IDENTITY`.
 
 ### Supported harnesses
 
@@ -252,11 +282,16 @@ sm status               # same, explicitly
 sm agents               # detected harnesses and wiring state
 sm env --verbose        # declared entries and references, never values
 sm env --show-config    # plain config values; sensitive values stay hidden
-sm get STRIPE_API_KEY   # print one value locally (audited)
+sm get STRIPE_API_KEY   # show one value in your terminal (audited; refuses pipes)
+sm rename OLD NEW       # rename; the stored value is unchanged
+sm rm OLD_API_KEY       # delete an entry and its value
+sm hosts NAME HOST      # where secret_request may send it
+sm trust                # review and approve this project's files
 sm update               # check GitHub Releases for a newer version
 sm setup --remove --agent claude   # unwire a harness
 sm log --limit 20       # recent audit entries
 sm log verify           # verify the hash chain
+sm log repair           # archive a damaged log and start a new one
 sm doctor               # find plaintext copies of registered values
 sm lock status          # desktop app passphrase / Touch ID state
 sm help add             # usage, options and examples
@@ -274,6 +309,11 @@ output. Full command and workflow details are in the [guide](docs/GUIDE.md).
 - **Children receive plaintext credentials.** Arbitrary code can encode,
   exfiltrate or write them to disk. This is not a sandbox, prompt-injection
   defense, per-agent ACL or egress firewall.
+- **Host limits apply to `secret_request` only.** A secret that is also injected
+  into commands can be sent anywhere by them; use `--request-only` to stop that.
+  The allowed host still receives the credential.
+- **Project approval guards against untrusted repositories,** not against other
+  programs running as you.
 - **Redaction is exact-value masking of the output sm captures and returns.**
   A harness that logs the MCP result receives the redacted bytes, but sm does
   not control the harness's request/session logs, model context, files or logs

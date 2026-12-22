@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -110,6 +111,49 @@ func checkTrailing(tail string) error {
 		return fmt.Errorf("unexpected text after quoted value")
 	}
 	return nil
+}
+
+// unsafeKeys make shells, loaders and interpreters run extra code. A project
+// file never needs to set them for a command that is receiving credentials; the
+// user's own process environment still can.
+var unsafeKeys = map[string]bool{
+	"PATH": true, "BASH_ENV": true, "SHELLOPTS": true, "BASHOPTS": true,
+	"PS4": true, "PROMPT_COMMAND": true, "ZDOTDIR": true, "IFS": true,
+	"NODE_OPTIONS": true, "NODE_PATH": true,
+	"PYTHONSTARTUP": true, "PYTHONPATH": true, "PYTHONHOME": true, "PYTHONINSPECT": true,
+	"PERL5OPT": true, "PERL5LIB": true, "PERL5DB": true, "RUBYOPT": true, "RUBYLIB": true,
+	"JAVA_TOOL_OPTIONS": true, "_JAVA_OPTIONS": true, "JDK_JAVA_OPTIONS": true,
+	"EDITOR": true, "VISUAL": true, "PAGER": true, "BROWSER": true,
+	"GIT_SSH": true, "GIT_SSH_COMMAND": true, "GIT_ASKPASS": true, "GIT_EXEC_PATH": true,
+	"GIT_EXTERNAL_DIFF": true, "GIT_PROXY_COMMAND": true, "GIT_EDITOR": true, "GIT_PAGER": true,
+	"GIT_SEQUENCE_EDITOR": true, "GIT_TEMPLATE_DIR": true, "GIT_DIR": true, "SSH_ASKPASS": true,
+	"GCONV_PATH": true, "OPENSSL_CONF": true,
+}
+
+// UnsafeKey reports whether a project file may not set k.
+func UnsafeKey(k string) bool {
+	if unsafeKeys[k] {
+		return true
+	}
+	for _, prefix := range []string{"LD_", "DYLD_", "GIT_CONFIG", "SM_"} {
+		if strings.HasPrefix(k, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// dropUnsafe removes such keys and returns their names, sorted.
+func (d Dotenv) dropUnsafe() []string {
+	var out []string
+	for k := range d {
+		if UnsafeKey(k) {
+			delete(d, k)
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // indexInlineComment finds a '#' preceded by whitespace (an inline comment).

@@ -16,6 +16,7 @@ import (
 	"github.com/karthikmprakash/agents-secret-manager/internal/resolve"
 	"github.com/karthikmprakash/agents-secret-manager/internal/safeio"
 	"github.com/karthikmprakash/agents-secret-manager/internal/secrets"
+	"github.com/karthikmprakash/agents-secret-manager/internal/trust"
 )
 
 func cmdImport(args []string) error {
@@ -169,10 +170,14 @@ func cmdImport(args []string) error {
 		})
 		refs[k] = "sm://" + k
 	}
+	keepTrust := trust.Preserve(filepath.Dir(path))
 	if err := secrets.AddBatch(targetPath, inputs, true); err != nil {
 		return err
 	}
 	if err := safeio.Write(path, resolve.ReplaceValues(data, refs), 0o600); err != nil {
+		return err
+	}
+	if err := keepTrust(); err != nil {
 		return err
 	}
 

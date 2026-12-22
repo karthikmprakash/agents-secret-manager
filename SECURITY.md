@@ -49,7 +49,13 @@ The full boundaries are in the [README](README.md#security-boundaries). In short
   values from the text the user just pasted, for local editing/verification.
 - Recovery archives exposing plaintext, accepting tampered ciphertext, or
   replacing existing vault data without an explicit safe workflow.
-- Authentication flaws in the loopback UI server (token, cookie, CSP, origin).
+- Authentication flaws in the loopback UI server (sign-in link, session token, CSP,
+  origin).
+- Project files (`.agentsecrets.toml`, `.env*`) taking effect without approval, or
+  an approved project unmasking or re-hosting a value it does not own.
+- `secret_request` sending a sensitive value to a host its declaration does not
+  list, or a `--request-only` secret reaching a command.
+- `sm get` writing a value anywhere but a terminal.
 - Bypassing the "refuse plaintext shadow" rule unintentionally.
 - Manifest writes that corrupt unrelated entries or leave broken files.
 - Redaction bypasses for *exact registered values* in captured output.
@@ -71,7 +77,11 @@ The full boundaries are in the [README](README.md#security-boundaries). In short
   values after the fact; it does not rewrite logs.
 - `--only` and `service` are cooperative selection, not authorization; the same
   OS user can read the vault through `sm` regardless.
-- `scope`, `hosts` and `default_ttl` are advisory metadata today.
+- `scope` and `default_ttl` are advisory metadata today. `hosts` is enforced for
+  `secret_request` only; a command that receives a value can send it anywhere.
+- Project approval and the terminal checks in `sm trust`, `sm hosts` and `sm get`
+  stop accidents and untrusted repositories. They do not stop a program running
+  as you: it can allocate a terminal, or edit `~/.config/sm` directly.
 - The desktop app lock gates the UI only. CLI and MCP are not gated by it, and
   a same-user process can read `~/.config/sm/desktop.lock` and attempt an
   offline brute force of the Argon2id verifier. It is not a vault boundary.
