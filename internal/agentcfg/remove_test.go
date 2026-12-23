@@ -141,3 +141,17 @@ func mustRead(t *testing.T, path string) []byte {
 	}
 	return data
 }
+
+func TestRemoveTOMLTableDropsNestedTables(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	original := "[mcp_servers.sm]\ncommand = \"/bin/sm\"\n\n[mcp_servers.sm.env]\nA = \"1\"\n\n[mcp_servers.smother]\ncommand = \"/bin/other\"\n\n[mcp_servers.sm.tools.run]\nx = 1\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveTOMLTable(path, "mcp_servers.sm"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(mustRead(t, path)), "[mcp_servers.smother]\ncommand = \"/bin/other\"\n"; got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}

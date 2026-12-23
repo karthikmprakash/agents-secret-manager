@@ -232,23 +232,23 @@ func runTool(ctx context.Context, req *mcp.CallToolRequest, args runArgs) (*mcp.
 	}
 	elapsed := time.Since(start)
 
-	code := 0
-	if runErr != nil {
-		var ee *exec.ExitError
-		if errors.As(runErr, &ee) {
-			code = ee.ExitCode()
-			if code < 0 {
-				code = 1
-			}
-		} else {
-			return nil, nil, fmt.Errorf("command could not complete")
-		}
+	// ErrWaitDelay means the shell itself succeeded but a background child kept
+	// the output pipe open. The captured output is still valid.
+	detached := errors.Is(runErr, exec.ErrWaitDelay)
+	if detached {
+		runErr = nil
+	}
+	code, exited := runner.ExitCode(runErr)
+	if !exited && ctx.Err() == nil {
+		return nil, nil, fmt.Errorf("command could not complete: %s", redact.String(runErr.Error(), labels))
 	}
 
 	text := output.text.String()
 	if ctx.Err() != nil {
 		text += "\nCommand cancelled or timed out."
 		code = 124
+	} else if detached {
+		text += "\nA background process kept running; its later output was not captured."
 	}
 	if text == "" {
 		text = "(no output)"

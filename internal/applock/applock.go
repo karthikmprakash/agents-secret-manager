@@ -31,10 +31,18 @@ const (
 	argonMemory  = 64 * 1024
 	argonThreads = 4
 	argonKeyLen  = 32
+	saltLen      = 16
+
+	// Upper bounds for stored parameters: room to raise the cost later, without
+	// letting an edited file hang the app or exhaust memory.
+	maxArgonTime   = 16
+	maxArgonMemory = 256 * 1024
 )
 
 // ErrNotConfigured means no desktop passphrase has been set.
 var ErrNotConfigured = errors.New("no desktop passphrase is set — run `sm lock set`")
+
+var errInvalid = errors.New("desktop lock file is invalid; run `sm lock set --force` to replace it")
 
 type verifier struct {
 	Version int    `json:"version"`
@@ -55,7 +63,27 @@ func Path() (string, error) {
 	return filepath.Join(dir, fileName), nil
 }
 
-// Configured reports whether a verifier exists and can be parsed.
+// parse decodes and validates a stored verifier. A shortened hash would accept
+// wrong passphrases, and zero cost parameters panic inside argon2, so nothing
+// from the file is used before every field has been checked.
+func parse(data []byte) (v verifier, salt, hash []byte, err error) {
+	if err := json.Unmarshal(data, &v); err != nil || v.Version != 1 {
+		return v, nil, nil, errInvalid
+	}
+	if v.Time < 1 || v.Time > maxArgonTime || v.Threads < 1 ||
+		v.Memory < 8*uint32(v.Threads) || v.Memory > maxArgonMemory || v.KeyLen != argonKeyLen {
+		return v, nil, nil, errInvalid
+	}
+	salt, saltErr := base64.StdEncoding.DecodeString(v.Salt)
+	hash, hashErr := base64.StdEncoding.DecodeString(v.Hash)
+	if saltErr != nil || hashErr != nil || len(salt) != saltLen || len(hash) != argonKeyLen {
+		return v, nil, nil, errInvalid
+	}
+	return v, salt, hash, nil
+}
+
+// Configured reports whether a verifier exists. A damaged verifier counts as
+// configured and returns an error, so it is never silently replaced.
 func Configured() (bool, error) {
 	path, err := Path()
 	if err != nil {
@@ -68,9 +96,8 @@ func Configured() (bool, error) {
 		}
 		return false, err
 	}
-	var v verifier
-	if err := json.Unmarshal(data, &v); err != nil || v.Version != 1 || v.Salt == "" || v.Hash == "" {
-		return true, fmt.Errorf("desktop lock file is invalid; run `sm lock set --force` to replace it")
+	if _, _, _, err := parse(data); err != nil {
+		return true, err
 	}
 	return true, nil
 }
@@ -87,7 +114,7 @@ func Set(passphrase string, force bool) error {
 	if configured, _ := Configured(); configured && !force {
 		return fmt.Errorf("a desktop passphrase is already set; use --force to replace it")
 	}
-	salt := make([]byte, 16)
+	salt := make([]byte, saltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return err
 	}
@@ -125,19 +152,11 @@ func Verify(passphrase string) (bool, error) {
 		}
 		return false, err
 	}
-	var v verifier
-	if err := json.Unmarshal(data, &v); err != nil || v.Version != 1 {
-		return false, fmt.Errorf("desktop lock file is invalid; run `sm lock set --force` to replace it")
-	}
-	salt, err := base64.StdEncoding.DecodeString(v.Salt)
+	v, salt, want, err := parse(data)
 	if err != nil {
-		return false, fmt.Errorf("desktop lock file is invalid")
+		return false, err
 	}
-	want, err := base64.StdEncoding.DecodeString(v.Hash)
-	if err != nil {
-		return false, fmt.Errorf("desktop lock file is invalid")
-	}
-	got := argon2.IDKey([]byte(passphrase), salt, v.Time, v.Memory, v.Threads, uint32(len(want)))
+	got := argon2.IDKey([]byte(passphrase), salt, v.Time, v.Memory, v.Threads, argonKeyLen)
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }
 

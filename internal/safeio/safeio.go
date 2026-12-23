@@ -3,12 +3,22 @@
 package safeio
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
+// lockTimeout leaves room for a holder that is waiting on a Keychain prompt. A
+// variable so tests do not have to wait for it.
+var lockTimeout = 30 * time.Second
+
+const lockPoll = 25 * time.Millisecond
+
+// Lock takes an exclusive lock, waiting a bounded time for the current holder so
+// one stuck process cannot hang every CLI, UI and MCP call indefinitely.
 func Lock(path string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -17,9 +27,21 @@ func Lock(path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
-		return nil, err
+	deadline := time.Now().Add(lockTimeout)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			f.Close()
+			return nil, err
+		}
+		if time.Now().After(deadline) {
+			f.Close()
+			return nil, fmt.Errorf("another sm process is holding %s; close it or wait for it to finish, then retry", path)
+		}
+		time.Sleep(lockPoll)
 	}
 	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
 }

@@ -37,7 +37,8 @@ func ParseDotenv(data []byte) (Dotenv, error) {
 		}
 		key = strings.TrimSpace(key)
 		if !validEnvKey(key) {
-			return nil, fmt.Errorf("line %d: invalid key %q", i+1, key)
+			// Never echo the text: a line of a multi-line key can end in "=".
+			return nil, fmt.Errorf("line %d: invalid variable name; quote multi-line values as one line with \\n", i+1)
 		}
 		val, err := parseValue(rest)
 		if err != nil {

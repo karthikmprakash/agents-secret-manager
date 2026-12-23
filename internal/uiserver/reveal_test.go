@@ -2,8 +2,11 @@ package uiserver
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/karthikmprakash/agents-secret-manager/internal/audit"
 )
 
 func TestStatePreviewsAndReveal(t *testing.T) {
@@ -58,5 +61,19 @@ func TestStatePreviewsAndReveal(t *testing.T) {
 	}
 	if code, _ := do(t, "POST", sURL(host, "/api/reveal"), "", `{"name":"SECRET_TOKEN"}`); code != 401 {
 		t.Fatalf("reveal without auth = %d, want 401", code)
+	}
+}
+
+func TestRevealFailsClosedWithoutAudit(t *testing.T) {
+	_, host, token := newTestServer(t)
+	if code, out := do(t, "POST", sURL(host, "/api/add"), token, `{"name":"SECRET_TOKEN","value":"supersecretvalue12345"}`); code != 200 {
+		t.Fatalf("add: %d %s", code, out)
+	}
+	if err := os.WriteFile(audit.Path(os.Getenv("SM_CONFIG_DIR")), []byte("broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := do(t, "POST", sURL(host, "/api/reveal"), token, `{"name":"SECRET_TOKEN"}`)
+	if code != 500 || strings.Contains(string(out), "supersecretvalue12345") {
+		t.Fatalf("unaudited reveal = %d %s", code, out)
 	}
 }

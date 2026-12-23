@@ -7,6 +7,35 @@ the `0.x` series.
 
 ## [Unreleased]
 
+### Security
+
+- `.env` parse errors no longer quote the offending line. A line of an unquoted
+  multi-line key could reach the model through `secret_run`.
+- A project manifest can no longer unmask a global secret by redeclaring its
+  reference with `sensitive = false`. Values from both manifest layers are
+  redacted, including global values shadowed by a project entry.
+- `sm inject` removes the materialized file when the terminal closes (SIGHUP) or
+  on SIGQUIT, instead of leaving plaintext on disk.
+- `sm get` and the UI reveal refuse to show a value when the audit entry cannot
+  be written.
+- The desktop lock rejects damaged or edited verifier files. A shortened hash
+  could accept wrong passphrases, and other edits crashed the check.
+- Relative `PATH` entries are skipped when `sm exec` and `sm inject` look up the
+  command. Use absolute entries (`$PWD/node_modules/.bin`) if you relied on them.
+
+### Changed
+
+- Commands ended by signal N now report exit code 128+N instead of 1.
+- Waiting for another sm process's lock is limited to 30 seconds and then fails
+  with an explanation.
+
+### Fixed
+
+- `secret_run` returns the output of a command that leaves a background process
+  running, and says why a command could not complete.
+- Removing sm from Codex also removes nested tables such as
+  `[mcp_servers.sm.env]`.
+
 ## [0.5.6] - 2026-10-20
 
 Group headers carry one disclosure instead of a repeated button.

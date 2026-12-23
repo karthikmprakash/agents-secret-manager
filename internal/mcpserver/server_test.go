@@ -215,3 +215,43 @@ func TestRunCancellationKillsShellGroup(t *testing.T) {
 		t.Fatal("cancellation failed")
 	}
 }
+
+func runFixture(t *testing.T) string {
+	t.Helper()
+	proj := t.TempDir()
+	t.Setenv("SM_CONFIG_DIR", t.TempDir())
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SM_IDENTITY", id.String())
+	if err := os.WriteFile(filepath.Join(proj, ".agentsecrets.toml"), []byte("[secrets]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return proj
+}
+
+// A command that succeeds but leaves a background child holding the output
+// pipe must still return its output.
+func TestRunKeepsOutputWhenBackgroundChildHoldsPipe(t *testing.T) {
+	proj := runFixture(t)
+	res, _, err := runTool(context.Background(), nil, runArgs{Cwd: proj, Command: "sleep 5 & echo started"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := contentText(res)
+	if res.IsError || !strings.Contains(text, "exit 0") || !strings.Contains(text, "started") || !strings.Contains(text, "background") {
+		t.Fatalf("result = %q (error=%v)", text, res.IsError)
+	}
+}
+
+func TestRunReportsSignalExit(t *testing.T) {
+	proj := runFixture(t)
+	res, _, err := runTool(context.Background(), nil, runArgs{Cwd: proj, Command: "kill -TERM $$"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(contentText(res), "exit 143") {
+		t.Fatalf("result = %q", contentText(res))
+	}
+}

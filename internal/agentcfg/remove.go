@@ -223,28 +223,22 @@ func RemoveTOMLTable(path, table string) error {
 		return err
 	}
 	text := string(data)
-	header := "[" + table + "]"
-	lines := strings.Split(text, "\n")
-	start := -1
-	for i, line := range lines {
-		if strings.TrimSpace(line) == header {
-			start = i
-			break
+	var result []string
+	removing, found := false, false
+	for _, line := range strings.Split(text, "\n") {
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "[") {
+			// Nested tables such as [table.env] may sit anywhere in the file. Left
+			// behind, they would keep a broken entry with no command.
+			removing = trimmed == "["+table+"]" || strings.HasPrefix(trimmed, "["+table+".")
+			found = found || removing
+		}
+		if !removing {
+			result = append(result, line)
 		}
 	}
-	if start < 0 {
+	if !found {
 		return nil
 	}
-	end := len(lines)
-	for i := start + 1; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if strings.HasPrefix(trimmed, "[") {
-			end = i
-			break
-		}
-	}
-	result := append([]string{}, lines[:start]...)
-	result = append(result, lines[end:]...)
 	updated := strings.Join(result, "\n")
 	if _, err := toml.Decode(updated, &map[string]any{}); err != nil {
 		return fmt.Errorf("%s: change would produce invalid TOML; config unchanged", path)

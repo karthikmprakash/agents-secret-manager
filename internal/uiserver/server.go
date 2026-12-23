@@ -411,15 +411,22 @@ func (s *Server) reveal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, fmt.Errorf("%s has no stored value", req.Name))
 		return
 	}
-	if dir, err := config.Dir(); err == nil {
-		_ = audit.Append(dir, audit.Entry{
-			TS:      time.Now().UTC().Format(time.RFC3339),
-			Session: audit.NewSession(),
-			Action:  "reveal",
-			Secrets: []string{req.Name},
-			Cmd:     "sm ui reveal",
-			CWD:     cwd,
-		})
+	// Fail closed: a value is never shown without a record of it.
+	dir, err := config.Dir()
+	if err != nil {
+		writeError(w, 500, err)
+		return
+	}
+	if err := audit.Append(dir, audit.Entry{
+		TS:      time.Now().UTC().Format(time.RFC3339),
+		Session: audit.NewSession(),
+		Action:  "reveal",
+		Secrets: []string{req.Name},
+		Cmd:     "sm ui reveal",
+		CWD:     cwd,
+	}); err != nil {
+		writeError(w, 500, fmt.Errorf("value not shown because the reveal could not be recorded; run sm log verify"))
+		return
 	}
 	writeJSON(w, 200, map[string]any{
 		"name":      req.Name,

@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"sort"
 	"strings"
 	"time"
@@ -150,12 +149,7 @@ func cmdInject(args []string) (retErr error) {
 	}
 
 	if runErr != nil {
-		var ee *exec.ExitError
-		if errors.As(runErr, &ee) {
-			code := ee.ExitCode()
-			if code < 0 {
-				code = 1
-			}
+		if code, ok := runner.ExitCode(runErr); ok {
 			return &exitCodeError{code: code}
 		}
 		return fmt.Errorf("command failed: %s", redact.String(runErr.Error(), labels))

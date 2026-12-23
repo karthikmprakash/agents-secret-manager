@@ -135,3 +135,25 @@ func TestLockCLI(t *testing.T) {
 		t.Fatal("verify succeeded after clear")
 	}
 }
+
+func TestGetFailsClosedWithoutAudit(t *testing.T) {
+	cliFixture(t)
+	if err := secrets.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	global, _, err := manifest.EnsureGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secrets.AddBatch(global, []secrets.Input{{Name: "TOKEN", Value: "known-value-123"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := config.Dir()
+	if err := os.WriteFile(audit.Path(dir), []byte("broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureOutput(t, func() error { return cmdGet([]string{"TOKEN"}) })
+	if err == nil || out != "" {
+		t.Fatalf("unaudited reveal printed %q, err %v", out, err)
+	}
+}

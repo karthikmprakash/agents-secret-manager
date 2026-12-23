@@ -110,22 +110,29 @@ func Build(loaded *manifest.Loaded, st Getter, projectDir string, opts Options) 
 	merged := loaded.Merged()
 	// Filtering is broader than delivery: mask any registered, present,
 	// sensitive value even if this invocation selects only a subset.
-	// sensitive=false config values are injected but never masked.
-	for name, s := range merged.Secrets {
-		if !s.IsSensitive() {
+	// Both layers count, not just the merged view: a project manifest comes from
+	// a repository and must not unmask a global secret by redeclaring it.
+	// Values that no layer marks sensitive are injected but never masked.
+	for _, layer := range []*manifest.Manifest{loaded.Global, loaded.Project} {
+		if layer == nil {
 			continue
 		}
-		ref, err := manifest.ParseRef(s.Ref)
-		if err != nil {
-			return nil, err
-		}
-		val, found, err := st.Get(ref.Path)
-		if err != nil {
-			return nil, fmt.Errorf("cannot read secret %s", name)
-		}
-		if found && val != "" {
-			if old, ok := res.Redactions[val]; !ok || name < old {
-				res.Redactions[val] = name
+		for name, s := range layer.Secrets {
+			if !s.IsSensitive() {
+				continue
+			}
+			ref, err := manifest.ParseRef(s.Ref)
+			if err != nil {
+				return nil, err
+			}
+			val, found, err := st.Get(ref.Path)
+			if err != nil {
+				return nil, fmt.Errorf("cannot read secret %s", name)
+			}
+			if found && val != "" {
+				if old, ok := res.Redactions[val]; !ok || name < old {
+					res.Redactions[val] = name
+				}
 			}
 		}
 	}

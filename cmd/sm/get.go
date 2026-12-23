@@ -91,15 +91,20 @@ func cmdGet(args []string) error {
 	if !found {
 		return fmt.Errorf("%s has no stored value", name)
 	}
-	if dir, err := config.Dir(); err == nil {
-		_ = audit.Append(dir, audit.Entry{
-			TS:      time.Now().UTC().Format(time.RFC3339),
-			Session: audit.NewSession(),
-			Action:  "reveal",
-			Secrets: []string{name},
-			Cmd:     "sm get",
-			CWD:     cwd,
-		})
+	// Fail closed: a value is never printed without a record of it.
+	dir, err := config.Dir()
+	if err != nil {
+		return err
+	}
+	if err := audit.Append(dir, audit.Entry{
+		TS:      time.Now().UTC().Format(time.RFC3339),
+		Session: audit.NewSession(),
+		Action:  "reveal",
+		Secrets: []string{name},
+		Cmd:     "sm get",
+		CWD:     cwd,
+	}); err != nil {
+		return fmt.Errorf("value not shown because the reveal could not be recorded: %w", err)
 	}
 	fmt.Println(value)
 	return nil
