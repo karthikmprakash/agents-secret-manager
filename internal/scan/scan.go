@@ -55,9 +55,9 @@ type Result struct {
 }
 
 type scanner struct {
-	secrets []Secret
-	managed map[string]bool
-	result  *Result
+	matchers []*matcher
+	managed  map[string]bool
+	result   *Result
 }
 
 type target struct {
@@ -68,13 +68,16 @@ type target struct {
 // Run scans the standard locations for plaintext copies of secrets.
 func Run(opts Options, secrets []Secret, managedNames []string) *Result {
 	s := &scanner{
-		secrets: append([]Secret(nil), secrets...),
 		managed: map[string]bool{},
 		result:  &Result{},
 	}
-	sort.Slice(s.secrets, func(i, j int) bool {
-		return len(s.secrets[i].Value) > len(s.secrets[j].Value)
+	secrets = append([]Secret(nil), secrets...)
+	sort.Slice(secrets, func(i, j int) bool {
+		return len(secrets[i].Value) > len(secrets[j].Value)
 	})
+	for _, sec := range secrets {
+		s.matchers = append(s.matchers, newMatcher(sec))
+	}
 	for _, n := range managedNames {
 		s.managed[n] = true
 	}
@@ -178,6 +181,7 @@ func (s *scanner) scanFile(path, display string) {
 		return
 	}
 	s.result.Scanned++
+	s.reset()
 
 	reader := bufio.NewReader(f)
 	lineNo, findings := 0, 0
@@ -198,20 +202,32 @@ func (s *scanner) scanFile(path, display string) {
 	}
 }
 
+// reset forgets unfinished multi-line matches at a file or hunk boundary.
+func (s *scanner) reset() {
+	for _, m := range s.matchers {
+		m.reset()
+	}
+}
+
 // check reports a finding for one line. Returns true when a finding was added.
 func (s *scanner) check(line, loc string, lineNo int) bool {
 	line = strings.TrimRight(line, "\r\n")
-	for _, sec := range s.secrets {
-		if sec.Value == "" || !strings.Contains(line, sec.Value) {
-			continue
+	// Every matcher sees every line, so multi-line matches keep their place even
+	// when another secret is reported here.
+	name, start := "", 0
+	for _, m := range s.matchers {
+		if at, ok := m.feed(line, lineNo); ok && name == "" {
+			name, start = m.name, at
 		}
+	}
+	if name != "" {
 		s.result.Findings = append(s.result.Findings, Finding{
-			Location: fmt.Sprintf("%s:%d", loc, lineNo),
+			Location: fmt.Sprintf("%s:%d", loc, start),
 			Kind:     "value",
-			Name:     sec.Name,
+			Name:     name,
 			// Never echo surrounding transcript text: it may contain a different,
 			// unregistered credential on the same line.
-			Snippet: "[redacted:" + sec.Name + "]",
+			Snippet: "[redacted:" + name + "]",
 		})
 		return true
 	}
@@ -285,7 +301,8 @@ func (s *scanner) scanGit(dir string, depth int) {
 				count = 0
 			case strings.HasPrefix(line, "@@"):
 				lineNo = hunkStart(line)
-			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+				s.reset()
+			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++ "):
 				if file != "" && count < maxFindingsPerFile {
 					if s.check(strings.TrimPrefix(line, "+"), fmt.Sprintf("git %s %s", commit, file), lineNo) {
 						count++
@@ -293,6 +310,7 @@ func (s *scanner) scanGit(dir string, depth int) {
 				}
 				lineNo++
 			case strings.HasPrefix(line, " "):
+				s.reset()
 				lineNo++
 			}
 		}

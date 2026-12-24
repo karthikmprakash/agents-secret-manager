@@ -31,6 +31,9 @@ the `0.x` series.
 
 ### Fixed
 
+- `sm doctor` finds multi-line values such as private keys and JSON credentials,
+  both spread over several lines and escaped onto one line in transcripts and
+  `.env` files.
 - `secret_run` returns the output of a command that leaves a background process
   running, and says why a command could not complete.
 - Removing sm from Codex also removes nested tables such as

@@ -343,8 +343,9 @@ The hash chain detects accidental interior damage, not same-user rewriting or
 truncation.
 
 `sm doctor` scans registered exact values and managed assignments in bounded
-locations and git history. It is not a complete secret-pattern scanner and
-cannot certify a transcript or repository as safe to share.
+locations and git history. Multi-line values such as private keys match whether
+they span several lines or are escaped onto one line; partial copies are not
+reported. It is not a complete secret-pattern scanner and cannot certify a transcript or repository as safe to share.
 
 ## Security details
 
