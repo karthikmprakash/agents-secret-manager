@@ -79,7 +79,7 @@ curl -LO https://github.com/karthikmprakash/agents-secret-manager/releases/lates
 curl -LO https://github.com/karthikmprakash/agents-secret-manager/releases/latest/download/sm-desktop-linux-amd64
 curl -LO https://github.com/karthikmprakash/agents-secret-manager/releases/latest/download/SHA256SUMS
 shasum -a 256 -c SHA256SUMS --ignore-missing
-# optional: prove the file was built by this repository's release workflow (releases after 0.5.6)
+# optional: prove the file was built by this repository's release workflow (0.6.0 and later)
 gh attestation verify sm-linux-amd64 --repo karthikmprakash/agents-secret-manager
 chmod +x sm-linux-amd64 sm-desktop-linux-amd64
 mkdir -p ~/.local/bin
