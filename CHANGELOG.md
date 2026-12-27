@@ -7,6 +7,8 @@ the `0.x` series.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
 Project approval, host-bound requests, and fixes from a security review.
 
 ### Breaking
